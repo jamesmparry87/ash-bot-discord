@@ -251,11 +251,16 @@ def _shelve_active_approval_if_lower_priority(incoming_priority: int) -> Optiona
         priority=shelved_item.get('priority', active_info['priority']),
         source=shelved_item.get('source', 'resumed_after_preemption'),
     )
-    print(f"⏸️ PREEMPTION: Shelved '{paused_label}' (priority {active_info['priority']}) for higher-priority item ({incoming_priority})")
+    print(
+        f"⏸️ PREEMPTION: Shelved '{paused_label}' (priority {active_info['priority']}) for higher-priority item ({incoming_priority})")
     return paused_label
 
 
-def add_to_approval_queue(item_type: str, data: Dict[str, Any], priority: int = PRIORITY_TRIVIA_POOL, source: str = 'unknown') -> int:
+def add_to_approval_queue(item_type: str,
+                          data: Dict[str,
+                                     Any],
+                          priority: int = PRIORITY_TRIVIA_POOL,
+                          source: str = 'unknown') -> int:
     """
     Add an approval item to JAM's queue.
 
@@ -600,7 +605,8 @@ async def handle_jam_approval_conversation(message: discord.Message) -> None:
 
     # Unified timeout check (3 hours of inactivity) + loop/invalid-input health check
     timeout_minutes = 180
-    last_activity = conversation.get('last_activity') or conversation.get('initiated_at') or datetime.now(ZoneInfo("Europe/London"))
+    last_activity = conversation.get('last_activity') or conversation.get(
+        'initiated_at') or datetime.now(ZoneInfo("Europe/London"))
     is_timed_out = datetime.now(ZoneInfo("Europe/London")) > last_activity + timedelta(minutes=timeout_minutes)
     is_healthy, health_error = check_conversation_health(conversation, max_age_minutes=timeout_minutes * 4)
 
@@ -652,7 +658,8 @@ async def handle_jam_approval_conversation(message: discord.Message) -> None:
                 try:
                     db.set_config_value('trivia_approved_question_id', str(question_id))
                     print(f"✅ FIX #2: Stored approved question ID {question_id} for 11:00 AM posting")
-                    reply_text = "✅ **Pre-Trivia Question Approved.** Question #{} will be posted automatically at 11:00 AM.".format(question_id)
+                    reply_text = "✅ **Pre-Trivia Question Approved.** Question #{} will be posted automatically at 11:00 AM.".format(
+                        question_id)
                 except Exception as e:
                     print(f"⚠️ FIX #2: Failed to store approved question ID: {e}")
                     reply_text = "✅ **Pre-Trivia Question Approved.** It will be posted automatically at 11:00 AM."

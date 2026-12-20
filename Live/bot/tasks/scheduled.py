@@ -909,7 +909,8 @@ async def daily_status_report():
 
                     if is_live_bot:
                         needed = max(0, 5 - effective_pool)
-                        print(f"🔄 TRIVIA POOL: Generating {needed} questions (available={pool_count}, pending={pending_count})...")
+                        print(
+                            f"🔄 TRIVIA POOL: Generating {needed} questions (available={pool_count}, pending={pending_count})...")
                         try:
                             from ..handlers.conversations import (
                                 PRIORITY_TRIVIA_POOL,
@@ -932,7 +933,8 @@ async def daily_status_report():
                                     question_list = await generate_ai_trivia_question(f"auto_replenish_{i}")
                                     if question_list and len(question_list) > 0:
                                         q_data = question_list[0]
-                                        # Persist immediately as pending_approval so it survives restarts and duplicate checks see it
+                                        # Persist immediately as pending_approval so it survives restarts and
+                                        # duplicate checks see it
                                         if not q_data.get('id'):
                                             q_id = db.add_trivia_question(  # type: ignore
                                                 question_text=q_data['question_text'],

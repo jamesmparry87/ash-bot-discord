@@ -3,6 +3,10 @@ Tests for the approval queue, priority preemption, timeout recovery,
 one-at-a-time delivery, and duplicate auto-skip behavior.
 """
 
+from bot.handlers.conversations import announcements as ann
+from bot.handlers.conversations import trivia_approval as ta
+from bot.handlers.conversations import core as conv_core
+from bot.config import JAM_USER_ID
 import asyncio
 import os
 import sys
@@ -16,11 +20,6 @@ import pytest
 LIVE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if LIVE_DIR not in sys.path:
     sys.path.insert(0, LIVE_DIR)
-
-from bot.config import JAM_USER_ID
-from bot.handlers.conversations import core as conv_core
-from bot.handlers.conversations import trivia_approval as ta
-from bot.handlers.conversations import announcements as ann
 
 
 def _reset_approval_state():
@@ -158,17 +157,19 @@ def test_higher_priority_preempts_and_resumes_paused_trivia():
     mock_db = _make_mock_db({10: "pending_approval"})
 
     with patch.object(ta, "_get_bot_instance", return_value=mock_bot), \
-         patch.object(ta, "db", mock_db), \
-         patch.object(ann, "db", mock_db), \
-         patch.object(ann, "_get_bot_instance", return_value=mock_bot):
+            patch.object(ta, "db", mock_db), \
+            patch.object(ann, "db", mock_db), \
+            patch.object(ann, "_get_bot_instance", return_value=mock_bot):
 
         # 1. Start low-priority trivia question at 08:00
-        ta.add_to_approval_queue(
-            "trivia_question",
-            {"id": 10, "question_text": "Which game took longest?", "correct_answer": "Elden Ring", "question_type": "single_answer"},
-            priority=ta.PRIORITY_TRIVIA_POOL,
-            source="daily_replenish_1",
-        )
+        ta.add_to_approval_queue("trivia_question",
+                                 {"id": 10,
+                                  "question_text": "Which game took longest?",
+                                  "correct_answer": "Elden Ring",
+                                  "question_type": "single_answer"},
+                                 priority=ta.PRIORITY_TRIVIA_POOL,
+                                 source="daily_replenish_1",
+                                 )
         asyncio.run(ta.process_next_approval())
         assert JAM_USER_ID in conv_core.jam_approval_conversations
 
@@ -255,7 +256,11 @@ def test_duplicate_and_already_processed_questions_are_auto_skipped():
         # Q31 queued once succeeds; second identical enqueue returns -1
         q31 = {"id": 31, "question_text": "Fresh question?", "correct_answer": "Yep", "question_type": "single_answer"}
         assert ta.add_to_approval_queue("trivia_question", q31, priority=ta.PRIORITY_TRIVIA_POOL, source="test") == 0
-        assert ta.add_to_approval_queue("trivia_question", dict(q31), priority=ta.PRIORITY_TRIVIA_POOL, source="test") == -1
+        assert ta.add_to_approval_queue(
+            "trivia_question",
+            dict(q31),
+            priority=ta.PRIORITY_TRIVIA_POOL,
+            source="test") == -1
 
         # If a previously queued item becomes processed before dispatch, process_next_approval skips it automatically
         conv_core.jam_approval_queue.insert(0, {
