@@ -30,7 +30,11 @@ async def pre_trivia_approval():
     print(f"🧠 Pre-trivia approval task triggered at {uk_now.strftime('%Y-%m-%d %H:%M:%S UK')}")
 
     try:
-        from ..handlers.conversations import start_pre_trivia_approval
+        from ..handlers.conversations import (
+            PRIORITY_PRE_TRIVIA,
+            add_to_approval_queue,
+            process_next_approval,
+        )
 
         # Get next trivia question using existing priority logic
         if db is None:
@@ -44,7 +48,6 @@ async def pre_trivia_approval():
 
             # Try to generate an emergency question
             try:
-                from ..handlers.conversations import start_jam_question_approval
                 from ..handlers.trivia.generator import generate_ai_trivia_question
 
                 print("🔄 Attempting to generate emergency question for today's trivia")
@@ -52,8 +55,30 @@ async def pre_trivia_approval():
 
                 if emergency_list and len(emergency_list) > 0:
                     emergency_question = emergency_list[0]
-                    # Send emergency question directly to JAM for urgent approval
-                    emergency_sent = await start_jam_question_approval(emergency_question)
+                    # Persist emergency question so it has a DB ID
+                    if not emergency_question.get('id'):
+                        q_id = db.add_trivia_question(  # type: ignore
+                            question_text=emergency_question['question_text'],
+                            question_type=emergency_question.get('question_type', 'single_answer'),
+                            correct_answer=emergency_question.get('correct_answer'),
+                            multiple_choice_options=emergency_question.get('multiple_choice_options'),
+                            is_dynamic=emergency_question.get('is_dynamic', False),
+                            dynamic_query_type=emergency_question.get('dynamic_query_type'),
+                            submitted_by_user_id=None,
+                            category=emergency_question.get('category', 'ai_generated'),
+                            status='pending_approval'
+                        )
+                        if q_id:
+                            emergency_question['id'] = q_id
+
+                    # Enqueue at highest priority (preempts any lower-priority active item safely)
+                    add_to_approval_queue(
+                        item_type='trivia_question',
+                        data=emergency_question,
+                        priority=PRIORITY_PRE_TRIVIA,
+                        source='pre_trivia_emergency'
+                    )
+                    emergency_sent = await process_next_approval()
                     if emergency_sent:
                         print("✅ Emergency question sent to JAM for approval")
                         # Send urgent notification to JAM
@@ -98,8 +123,15 @@ async def pre_trivia_approval():
             if calculated_answer:
                 selected_question['correct_answer'] = calculated_answer
 
-        # Send for JAM approval
-        success = await start_pre_trivia_approval(selected_question)
+        # Queue for JAM pre-trivia approval at highest priority (10)
+        selected_question['context'] = 'pre_trivia'
+        add_to_approval_queue(
+            item_type='trivia_question',
+            data=selected_question,
+            priority=PRIORITY_PRE_TRIVIA,
+            source='tuesday_pre_trivia'
+        )
+        success = await process_next_approval()
 
         if success:
             print(f"✅ Pre-trivia approval request sent to JAM for question #{selected_question.get('id')}")
@@ -332,7 +364,11 @@ async def trigger_emergency_trivia_approval(minutes_remaining: float):
 
                 # Try to generate an emergency question
                 try:
-                    from ..handlers.conversations import start_jam_question_approval
+                    from ..handlers.conversations import (
+                        PRIORITY_PRE_TRIVIA,
+                        add_to_approval_queue,
+                        process_next_approval,
+                    )
                     from ..handlers.trivia.generator import generate_ai_trivia_question
 
                     print("🔄 EMERGENCY APPROVAL: Generating emergency question")
@@ -340,7 +376,28 @@ async def trigger_emergency_trivia_approval(minutes_remaining: float):
                     emergency_question = emergency_list[0] if (emergency_list and len(emergency_list) > 0) else None
 
                     if emergency_question:
-                        approval_sent = await start_jam_question_approval(emergency_question)
+                        if not emergency_question.get('id'):
+                            q_id = db.add_trivia_question(  # type: ignore
+                                question_text=emergency_question['question_text'],
+                                question_type=emergency_question.get('question_type', 'single_answer'),
+                                correct_answer=emergency_question.get('correct_answer'),
+                                multiple_choice_options=emergency_question.get('multiple_choice_options'),
+                                is_dynamic=emergency_question.get('is_dynamic', False),
+                                dynamic_query_type=emergency_question.get('dynamic_query_type'),
+                                submitted_by_user_id=None,
+                                category=emergency_question.get('category', 'ai_generated'),
+                                status='pending_approval'
+                            )
+                            if q_id:
+                                emergency_question['id'] = q_id
+
+                        add_to_approval_queue(
+                            item_type='trivia_question',
+                            data=emergency_question,
+                            priority=PRIORITY_PRE_TRIVIA,
+                            source='build_day_emergency_generated'
+                        )
+                        approval_sent = await process_next_approval()
                         if approval_sent:
                             print("✅ EMERGENCY APPROVAL: Emergency question sent to JAM")
 
@@ -390,11 +447,22 @@ async def trigger_emergency_trivia_approval(minutes_remaining: float):
                 except Exception as calc_error:
                     print(f"⚠️ EMERGENCY APPROVAL: Failed to calculate dynamic answer: {calc_error}")
 
-            # Send for emergency approval
+            # Send for emergency approval via queue at highest priority
             try:
-                from ..handlers.conversations import start_jam_question_approval
+                from ..handlers.conversations import (
+                    PRIORITY_PRE_TRIVIA,
+                    add_to_approval_queue,
+                    process_next_approval,
+                )
 
-                approval_sent = await start_jam_question_approval(selected_question)
+                selected_question['context'] = 'pre_trivia'
+                add_to_approval_queue(
+                    item_type='trivia_question',
+                    data=selected_question,
+                    priority=PRIORITY_PRE_TRIVIA,
+                    source='build_day_emergency_selected'
+                )
+                approval_sent = await process_next_approval()
 
                 if approval_sent:
                     print(f"✅ EMERGENCY APPROVAL: Question #{selected_question.get('id')} sent to JAM for approval")
@@ -447,13 +515,17 @@ async def _restore_pending_questions(db) -> list:
                 print(
                     f"🔄 STARTUP TRIVIA VALIDATION: Found {pending_count} orphaned questions awaiting approval from previous session")
                 try:
-                    from ..handlers.conversations import add_to_approval_queue, process_next_approval
+                    from ..handlers.conversations import (
+                        PRIORITY_TRIVIA_POOL,
+                        add_to_approval_queue,
+                        process_next_approval,
+                    )
                     restored_count = 0
                     for pending_q in pending_questions:
                         queue_position = add_to_approval_queue(
                             item_type='trivia_question',
                             data=pending_q,
-                            priority=8,
+                            priority=PRIORITY_TRIVIA_POOL,
                             source='startup_restoration'
                         )
                         print(
@@ -658,11 +730,11 @@ def _process_generated_question(question_data, db, index, generated_question_tex
             return False, False
 
     # ✅ FIX #2: Add to approval queue instead of manual sequential logic
-    from ..handlers.conversations import add_to_approval_queue
+    from ..handlers.conversations import PRIORITY_TRIVIA_POOL, add_to_approval_queue
     queue_position = add_to_approval_queue(
         item_type='trivia_question',
         data=question_data,
-        priority=5,  # Normal priority for startup questions
+        priority=PRIORITY_TRIVIA_POOL,  # Pool replenishment waits behind greetings & Tuesday pre-trivia
         source=f'startup_generation_{index + 1}'
     )
 

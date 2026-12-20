@@ -408,8 +408,15 @@ async def trivia_tuesday():
 
 @tasks.loop(minutes=15)
 async def check_stale_trivia_sessions():
-    """Auto-end trivia sessions that have been active for more than 2 hours"""
+    """Auto-end trivia sessions that have been active for more than 2 hours and sweep expired approvals"""
     try:
+        # Also sweep any timed-out DM approval conversations so the approval queue never stalls
+        try:
+            from ..handlers.conversations import cleanup_expired_approvals
+            await cleanup_expired_approvals()
+        except Exception as approval_sweep_err:
+            print(f"⚠️ Error sweeping expired approval conversations: {approval_sweep_err}")
+
         db = get_database()
         if not db:
             return
@@ -877,16 +884,38 @@ async def daily_status_report():
 
                 print(f"🧠 TRIVIA POOL CHECK (8:00 AM): {pool_count} questions available")
 
+                pending_questions = []
+                if hasattr(db, 'get_pending_approval_questions'):
+                    try:
+                        pending_questions = db.get_pending_approval_questions() or []
+                    except Exception:
+                        pending_questions = []
+                pending_count = len(pending_questions)
+                effective_pool = pool_count + pending_count
+
                 if pool_count >= 3:
                     pool_status_message = f"✅ Trivia Pool: {pool_count} questions available"
+                    if pending_count > 0:
+                        pool_status_message += f" ({pending_count} pending approval)"
+                elif effective_pool >= 5:
+                    pool_status_message = (
+                        f"⚠️ Trivia Pool: {pool_count}/5 available "
+                        f"({pending_count} already pending approval — type `!approvals` to review)"
+                    )
                 else:
                     pool_status_message = f"⚠️ Trivia Pool: {pool_count}/5 questions (LOW)"
+                    if pending_count > 0:
+                        pool_status_message += f" ({pending_count} already pending approval)"
 
                     if is_live_bot:
-                        needed = 5 - pool_count
-                        print(f"🔄 TRIVIA POOL: Generating {needed} questions...")
+                        needed = max(0, 5 - effective_pool)
+                        print(f"🔄 TRIVIA POOL: Generating {needed} questions (available={pool_count}, pending={pending_count})...")
                         try:
-                            from ..handlers.conversations import start_jam_question_approval
+                            from ..handlers.conversations import (
+                                PRIORITY_TRIVIA_POOL,
+                                add_to_approval_queue,
+                                process_next_approval,
+                            )
                             from ..handlers.trivia.generator import generate_ai_trivia_question
 
                             generated = 0
@@ -902,7 +931,31 @@ async def daily_status_report():
                                 try:
                                     question_list = await generate_ai_trivia_question(f"auto_replenish_{i}")
                                     if question_list and len(question_list) > 0:
-                                        if await start_jam_question_approval(question_list[0]):
+                                        q_data = question_list[0]
+                                        # Persist immediately as pending_approval so it survives restarts and duplicate checks see it
+                                        if not q_data.get('id'):
+                                            q_id = db.add_trivia_question(  # type: ignore
+                                                question_text=q_data['question_text'],
+                                                question_type=q_data.get('question_type', 'single_answer'),
+                                                correct_answer=q_data.get('correct_answer'),
+                                                multiple_choice_options=q_data.get('multiple_choice_options'),
+                                                is_dynamic=q_data.get('is_dynamic', False),
+                                                dynamic_query_type=q_data.get('dynamic_query_type'),
+                                                submitted_by_user_id=None,
+                                                category=q_data.get('category', 'ai_generated'),
+                                                difficulty_level=q_data.get('difficulty_level', 2),
+                                                status='pending_approval'
+                                            )
+                                            if q_id:
+                                                q_data['id'] = q_id
+
+                                        pos = add_to_approval_queue(
+                                            item_type='trivia_question',
+                                            data=q_data,
+                                            priority=PRIORITY_TRIVIA_POOL,
+                                            source=f'daily_replenish_{i + 1}'
+                                        )
+                                        if pos >= 0:
                                             generated += 1
                                             consecutive_failures = 0
                                         else:
@@ -916,7 +969,11 @@ async def daily_status_report():
                                     failed += 1
                                     consecutive_failures += 1
 
-                            pool_status_message += f"\n📤 Auto-generated: {generated} questions sent to approval queue"
+                            if generated > 0:
+                                # Kick off ONLY ONE approval message; the rest stay queued
+                                await process_next_approval()
+
+                            pool_status_message += f"\n📤 Auto-generated: {generated} question(s) added to approval queue (sent one at a time)"
                             if failed > 0:
                                 pool_status_message += f"\n⚠️ Failed: {failed} generation attempts"
                         except Exception as replenish_error:

@@ -207,17 +207,29 @@ def _infer_dynamic_query_type(question_text: str) -> Tuple[Optional[str], Option
     return None, None
 
 
-async def send_conversation_expired_message(message: discord.Message, conversation_type: str, reason: str):
+async def send_conversation_expired_message(
+    message: discord.Message,
+    conversation_type: str,
+    reason: str,
+    restart_hint: Optional[str] = None,
+):
     """
     ✅ FIX #1: Send user-friendly expiration message with recovery instructions.
     """
+    if restart_hint:
+        recovery_section = f"**To restart:**\n{restart_hint}\n\n"
+    else:
+        recovery_section = (
+            f"**To start over:**\n"
+            f"• Use the original command to begin a fresh conversation\n"
+            f"• All progress from the expired conversation has been discarded\n\n"
+        )
+
     expired_msg = (
         f"⏰ **Conversation Expired**\n\n"
         f"Your {conversation_type} conversation has been automatically closed.\n\n"
         f"**Reason:** {reason}\n\n"
-        f"**To start over:**\n"
-        f"• Use the original command to begin a fresh conversation\n"
-        f"• All progress from the expired conversation has been discarded\n\n"
+        f"{recovery_section}"
         f"*Conversations automatically expire after extended inactivity to prevent stuck states.*"
     )
 

@@ -30,20 +30,255 @@ from .utils import (
 
 jam_approval_active = False
 
+# Standardized approval priority tiers (higher = processed first)
+PRIORITY_PRE_TRIVIA = 10          # Trivia Tuesday pre-approval & emergency (hard 11:00 deadline)
+PRIORITY_WEEKLY_ANNOUNCEMENT = 8  # Monday / Friday greetings (hard 09:00 deadline)
+PRIORITY_SYNC_AND_REVIEW = 5      # VOD sync & game match reviews
+PRIORITY_TRIVIA_POOL = 3          # New / restored trivia pool questions (no immediate deadline)
 
-def add_to_approval_queue(item_type: str, data: Dict[str, Any], priority: int = 0, source: str = 'unknown') -> int:
+# Track recently approved/rejected trivia questions so they are never shown twice in a session
+_recent_processed_question_ids: set[int] = set()
+_recent_processed_question_texts: set[str] = set()
+_MAX_RECENT_PROCESSED = 200
+
+
+def _normalize_question_for_dedup(question_text: str) -> str:
+    """Normalize question text for exact/near-exact duplicate matching in the queue."""
+    cleaned = re.sub(r'[^\w\s]', ' ', (question_text or '').lower())
+    return re.sub(r'\s+', ' ', cleaned).strip()
+
+
+def record_processed_question(question_data: Optional[Dict[str, Any]]) -> None:
+    """Record a trivia question as recently approved/rejected so it is auto-skipped if seen again."""
+    if not question_data:
+        return
+    q_id = question_data.get('id')
+    if q_id is not None:
+        _recent_processed_question_ids.add(int(q_id))
+        if len(_recent_processed_question_ids) > _MAX_RECENT_PROCESSED:
+            _recent_processed_question_ids.pop()
+    q_text = question_data.get('question_text')
+    if q_text:
+        norm = _normalize_question_for_dedup(q_text)
+        if norm:
+            _recent_processed_question_texts.add(norm)
+            if len(_recent_processed_question_texts) > _MAX_RECENT_PROCESSED:
+                _recent_processed_question_texts.pop()
+
+
+def is_question_already_processed(question_data: Optional[Dict[str, Any]]) -> Tuple[bool, str]:
+    """
+    Check whether a trivia question has already been approved/rejected recently
+    or is no longer pending_approval in the database.
+    """
+    if not question_data:
+        return False, ""
+
+    # Pre-trivia approvals intentionally review an already-'available' question for Tuesday 11:00
+    if question_data.get('context') == 'pre_trivia':
+        return False, ""
+
+    q_id = question_data.get('id')
+    if q_id is not None and int(q_id) in _recent_processed_question_ids:
+        return True, f"Question #{q_id} was already processed in this session"
+
+    q_text = question_data.get('question_text')
+    if q_text:
+        norm = _normalize_question_for_dedup(q_text)
+        if norm and norm in _recent_processed_question_texts:
+            return True, "Identical question text was already processed in this session"
+
+    # Re-verify live DB status when the question has a database ID
+    if q_id is not None and db and hasattr(db, 'get_trivia_question_by_id'):
+        try:
+            live_row = db.get_trivia_question_by_id(int(q_id))  # type: ignore
+            if live_row:
+                live_status = live_row.get('status')
+                if live_status in ('available', 'approved', 'rejected', 'retired', 'answered'):
+                    return True, f"Question #{q_id} already has DB status '{live_status}'"
+        except Exception as e:
+            print(f"⚠️ Could not verify live status for question #{q_id}: {e}")
+
+    return False, ""
+
+
+def _is_duplicate_in_queue_or_active(item_type: str, data: Dict[str, Any]) -> bool:
+    """Check if an identical item is already queued or currently active for JAM."""
+    if item_type == 'trivia_question':
+        is_pre_trivia = data.get('context') == 'pre_trivia'
+        q_id = data.get('id')
+        q_norm = _normalize_question_for_dedup(data.get('question_text', ''))
+
+        # Check active conversation
+        active_conv = jam_approval_conversations.get(JAM_USER_ID)
+        if active_conv:
+            active_is_pre = active_conv.get('context') == 'pre_trivia'
+            active_q = active_conv.get('data', {}).get('question_data', {})
+            if active_is_pre == is_pre_trivia:
+                if q_id is not None and active_q.get('id') == q_id:
+                    return True
+                if q_norm and _normalize_question_for_dedup(active_q.get('question_text', '')) == q_norm:
+                    return True
+
+        # Check queued items
+        for item in jam_approval_queue:
+            if item.get('type') != 'trivia_question':
+                continue
+            item_data = item.get('data', {})
+            if (item_data.get('context') == 'pre_trivia') != is_pre_trivia:
+                continue
+            if q_id is not None and item_data.get('id') == q_id:
+                return True
+            if q_norm and _normalize_question_for_dedup(item_data.get('question_text', '')) == q_norm:
+                return True
+
+    elif item_type == 'weekly_announcement':
+        ann_id = data.get('announcement_id')
+        if ann_id is not None:
+            active_ann = weekly_announcement_approvals.get(JAM_USER_ID)
+            if active_ann and active_ann.get('announcement_id') == ann_id:
+                return True
+            for item in jam_approval_queue:
+                if item.get('type') == 'weekly_announcement' and item.get('data', {}).get('announcement_id') == ann_id:
+                    return True
+
+    return False
+
+
+def get_active_approval_info() -> Optional[Dict[str, Any]]:
+    """Return metadata about JAM's currently active approval conversation, if any."""
+    if JAM_USER_ID in jam_approval_conversations:
+        conv = jam_approval_conversations[JAM_USER_ID]
+        is_pre = conv.get('context') == 'pre_trivia'
+        default_prio = PRIORITY_PRE_TRIVIA if is_pre else PRIORITY_TRIVIA_POOL
+        return {
+            'dict': jam_approval_conversations,
+            'type': 'trivia_question',
+            'label': 'Trivia Tuesday Pre-Approval' if is_pre else 'Trivia Question',
+            'priority': conv.get('priority', default_prio),
+            'can_preempt': conv.get('step') == 'approval',
+            'queue_item': conv.get('queue_item') or {
+                'type': 'trivia_question',
+                'data': {
+                    **(conv.get('data', {}).get('question_data', {})),
+                    **({'context': 'pre_trivia'} if is_pre else {}),
+                },
+                'priority': conv.get('priority', default_prio),
+                'source': conv.get('source', 'paused_active'),
+            },
+        }
+    if JAM_USER_ID in weekly_announcement_approvals:
+        conv = weekly_announcement_approvals[JAM_USER_ID]
+        return {
+            'dict': weekly_announcement_approvals,
+            'type': 'weekly_announcement',
+            'label': f"{conv.get('day', 'Weekly').title()} Announcement",
+            'priority': conv.get('priority', PRIORITY_WEEKLY_ANNOUNCEMENT),
+            'can_preempt': conv.get('step') == 'approval',
+            'queue_item': conv.get('queue_item') or {
+                'type': 'weekly_announcement',
+                'data': {
+                    'announcement_id': conv.get('announcement_id'),
+                    'content': conv.get('original_content'),
+                    'day': conv.get('day'),
+                },
+                'priority': conv.get('priority', PRIORITY_WEEKLY_ANNOUNCEMENT),
+                'source': conv.get('source', 'paused_weekly_announcement'),
+            },
+        }
+    if JAM_USER_ID in game_review_conversations:
+        conv = game_review_conversations[JAM_USER_ID]
+        return {
+            'dict': game_review_conversations,
+            'type': 'game_review',
+            'label': 'Game Match Review',
+            'priority': conv.get('priority', PRIORITY_SYNC_AND_REVIEW),
+            'can_preempt': conv.get('step') == 'review',
+            'queue_item': conv.get('queue_item') or {
+                'type': 'game_review',
+                'data': conv.get('data', {}),
+                'priority': conv.get('priority', PRIORITY_SYNC_AND_REVIEW),
+                'source': conv.get('source', 'paused_game_review'),
+            },
+        }
+    if JAM_USER_ID in sync_approval_conversations:
+        conv = sync_approval_conversations[JAM_USER_ID]
+        return {
+            'dict': sync_approval_conversations,
+            'type': 'sync_approval',
+            'label': 'Database Sync Approval',
+            'priority': conv.get('priority', PRIORITY_SYNC_AND_REVIEW),
+            'can_preempt': conv.get('stage') == 'awaiting_choice',
+            'queue_item': conv.get('queue_item') or {
+                'type': 'sync_approval',
+                'data': {
+                    'sync_session_id': conv.get('sync_session_id'),
+                    'summary': conv.get('summary'),
+                },
+                'priority': conv.get('priority', PRIORITY_SYNC_AND_REVIEW),
+                'source': conv.get('source', 'paused_sync_approval'),
+            },
+        }
+    return None
+
+
+def _shelve_active_approval_if_lower_priority(incoming_priority: int) -> Optional[str]:
+    """
+    If JAM has an unanswered lower-priority approval active, safely move it back
+    into jam_approval_queue so the higher-priority item can be handled immediately.
+    Returns the label of the paused item if shelved, or None.
+    """
+    active_info = get_active_approval_info()
+    if not active_info:
+        return None
+    if incoming_priority <= active_info['priority']:
+        return None
+    if not active_info['can_preempt']:
+        print(f"⏸️ Cannot preempt active {active_info['label']} (user is mid-edit)")
+        return None
+
+    paused_label = active_info['label']
+    shelved_item = active_info['queue_item']
+
+    # Remove from active dict first so add_to_approval_queue doesn't treat it as active duplicate
+    active_dict = active_info['dict']
+    if JAM_USER_ID in active_dict:
+        del active_dict[JAM_USER_ID]
+
+    add_to_approval_queue(
+        item_type=shelved_item['type'],
+        data=shelved_item['data'],
+        priority=shelved_item.get('priority', active_info['priority']),
+        source=shelved_item.get('source', 'resumed_after_preemption'),
+    )
+    print(f"⏸️ PREEMPTION: Shelved '{paused_label}' (priority {active_info['priority']}) for higher-priority item ({incoming_priority})")
+    return paused_label
+
+
+def add_to_approval_queue(item_type: str, data: Dict[str, Any], priority: int = PRIORITY_TRIVIA_POOL, source: str = 'unknown') -> int:
     """
     Add an approval item to JAM's queue.
 
     Args:
-        item_type: Type of approval ('trivia_question', 'weekly_announcement', 'game_review')
+        item_type: Type of approval ('trivia_question', 'weekly_announcement', 'game_review', 'sync_approval')
         data: The data payload for the approval
         priority: Priority level (0-10, higher = more urgent)
         source: Source of the request (for tracking)
 
     Returns:
-        Queue position (0-indexed)
+        Queue position (0-indexed), or -1 if skipped as duplicate/already-processed
     """
+    # Skip trivia questions that were already approved/rejected
+    if item_type == 'trivia_question':
+        already_done, reason = is_question_already_processed(data)
+        if already_done:
+            print(f"⏭️ QUEUE SKIP: Not adding trivia question to queue ({reason})")
+            return -1
+
+    # Skip duplicates already in the queue or currently active
+    if _is_duplicate_in_queue_or_active(item_type, data):
+        print(f"⏭️ QUEUE SKIP: Duplicate {item_type} already queued or active (source: {source})")
+        return -1
 
     uk_now = datetime.now(ZoneInfo("Europe/London"))
 
@@ -118,93 +353,181 @@ def clear_approval_queue() -> int:
 
 async def process_next_approval() -> bool:
     """
-    Process the next item in the approval queue if JAM is free.
+    Process the next item in the approval queue if JAM is free,
+    or safely preempt an unanswered lower-priority item when a higher-priority item arrives.
+    Automatically skips any trivia question that has already been approved or rejected.
 
     Returns:
         True if an item was sent, False otherwise
     """
     global jam_approval_active
 
-    # Check if JAM is busy
-    if is_jam_approval_active():
-        print(f"⏸️ JAM is busy with active approval. Queue has {len(jam_approval_queue)} pending items.")
-        return False
-
     # Check if queue is empty
     if len(jam_approval_queue) == 0:
         print(f"✅ Approval queue is empty. JAM is free.")
         return False
 
-    # Get the next item (highest priority first)
-    next_item = jam_approval_queue.pop(0)
-
-    item_type = next_item['type']
-    data = next_item['data']
-    priority = next_item['priority']
-    source = next_item['source']
-
-    remaining = len(jam_approval_queue)
-
-    print(
-        f"📤 Processing approval: {item_type} (priority {priority}, source: {source}). {remaining} items remaining in queue.")
-
-    # Route to appropriate approval handler
-    try:
-        if item_type == 'trivia_question':
-            # Check if it's a pre-trivia approval (context in data)
-            if data.get('context') == 'pre_trivia':
-                success = await start_pre_trivia_approval(data)
-            else:
-                success = await start_jam_question_approval(data)
-
-            if success:
-                jam_approval_active = True
-                return True
-            else:
-                print(f"❌ Failed to start {item_type} approval")
-                return False
-
-        elif item_type == 'weekly_announcement':
-            announcement_id = data.get('announcement_id')
-            content = data.get('content')
-            day = data.get('day')
-
-            # Call internal sender (not the queue function)
-            await _send_weekly_announcement_approval(announcement_id, content, day)
-            jam_approval_active = True
-            return True
-
-        elif item_type == 'game_review':
-            success = await start_game_review_approval(data)
-
-            if success:
-                jam_approval_active = True
-                return True
-            else:
-                print(f"❌ Failed to start {item_type} approval")
-                return False
-
-        elif item_type == 'sync_approval':
-            sync_session_id = data.get('sync_session_id')
-            summary = data.get('summary')
-
-            success = await start_sync_approval(sync_session_id, summary)
-
-            if success:
-                jam_approval_active = True
-                return True
-            else:
-                print(f"❌ Failed to start {item_type} approval")
-                return False
-
-        else:
-            print(f"⚠️ Unknown approval type: {item_type}")
+    # Check if JAM is busy — allow safe preemption if the top queued item has strictly higher priority
+    paused_label: Optional[str] = None
+    if is_jam_approval_active():
+        top_priority = jam_approval_queue[0].get('priority', 0)
+        paused_label = _shelve_active_approval_if_lower_priority(top_priority)
+        if not paused_label:
+            print(f"⏸️ JAM is busy with active approval. Queue has {len(jam_approval_queue)} pending items.")
             return False
 
-    except Exception as e:
-        print(f"❌ Error processing approval from queue: {e}")
-        traceback.print_exc()
-        return False
+    while len(jam_approval_queue) > 0:
+        # Get the next item (highest priority first)
+        next_item = jam_approval_queue.pop(0)
+
+        item_type = next_item['type']
+        data = next_item['data']
+        priority = next_item['priority']
+        source = next_item['source']
+
+        # Auto-skip trivia questions that were already approved/rejected
+        if item_type == 'trivia_question':
+            already_done, reason = is_question_already_processed(data)
+            if already_done:
+                print(f"⏭️ AUTO-SKIP: Skipping queued trivia question ({reason})")
+                continue
+
+        remaining = len(jam_approval_queue)
+        print(
+            f"📤 Processing approval: {item_type} (priority {priority}, source: {source}). {remaining} items remaining in queue.")
+
+        # Route to appropriate approval handler
+        try:
+            if item_type == 'trivia_question':
+                if data.get('context') == 'pre_trivia':
+                    success = await start_pre_trivia_approval(data, paused_label=paused_label)
+                else:
+                    success = await start_jam_question_approval(data, paused_label=paused_label)
+
+                if success:
+                    if JAM_USER_ID in jam_approval_conversations:
+                        jam_approval_conversations[JAM_USER_ID]['priority'] = priority
+                        jam_approval_conversations[JAM_USER_ID]['source'] = source
+                        jam_approval_conversations[JAM_USER_ID]['queue_item'] = next_item
+                    jam_approval_active = True
+                    return True
+                else:
+                    print(f"❌ Failed to start {item_type} approval, trying next item if any")
+                    continue
+
+            elif item_type == 'weekly_announcement':
+                announcement_id = data.get('announcement_id')
+                content = data.get('content')
+                day = data.get('day')
+
+                # Call internal sender (not the queue function)
+                sent = await _send_weekly_announcement_approval(announcement_id, content, day, paused_label=paused_label)
+                if sent:
+                    if JAM_USER_ID in weekly_announcement_approvals:
+                        weekly_announcement_approvals[JAM_USER_ID]['priority'] = priority
+                        weekly_announcement_approvals[JAM_USER_ID]['source'] = source
+                        weekly_announcement_approvals[JAM_USER_ID]['queue_item'] = next_item
+                    jam_approval_active = True
+                    return True
+                else:
+                    print(f"❌ Failed to start {item_type} approval, trying next item if any")
+                    continue
+
+            elif item_type == 'game_review':
+                success = await start_game_review_approval(data)
+
+                if success:
+                    if JAM_USER_ID in game_review_conversations:
+                        game_review_conversations[JAM_USER_ID]['priority'] = priority
+                        game_review_conversations[JAM_USER_ID]['source'] = source
+                        game_review_conversations[JAM_USER_ID]['queue_item'] = next_item
+                    jam_approval_active = True
+                    return True
+                else:
+                    print(f"❌ Failed to start {item_type} approval, trying next item if any")
+                    continue
+
+            elif item_type == 'sync_approval':
+                sync_session_id = data.get('sync_session_id')
+                summary = data.get('summary')
+
+                success = await start_sync_approval(sync_session_id, summary)
+
+                if success:
+                    if JAM_USER_ID in sync_approval_conversations:
+                        sync_approval_conversations[JAM_USER_ID]['priority'] = priority
+                        sync_approval_conversations[JAM_USER_ID]['source'] = source
+                        sync_approval_conversations[JAM_USER_ID]['queue_item'] = next_item
+                    jam_approval_active = True
+                    return True
+                else:
+                    print(f"❌ Failed to start {item_type} approval, trying next item if any")
+                    continue
+
+            else:
+                print(f"⚠️ Unknown approval type: {item_type}")
+                continue
+
+        except Exception as e:
+            print(f"❌ Error processing approval from queue: {e}")
+            traceback.print_exc()
+            continue
+
+    jam_approval_active = False
+    return False
+
+
+async def cleanup_expired_approvals() -> int:
+    """
+    Background sweep to expire stale active approval conversations so an unanswered
+    item can never permanently freeze the approval queue.
+    """
+    uk_now = datetime.now(ZoneInfo("Europe/London"))
+    expired_count = 0
+
+    # 1. Trivia / pre-trivia approvals (180 min inactivity timeout)
+    for user_id, conv in list(jam_approval_conversations.items()):
+        last_activity = conv.get('last_activity') or conv.get('initiated_at') or uk_now
+        if uk_now > last_activity + timedelta(minutes=180):
+            session_id = conv.get('data', {}).get('session_id') or conv.get('session_id')
+            if session_id and db:
+                try:
+                    db.complete_approval_session(session_id, 'expired')
+                except Exception as e:
+                    print(f"⚠️ Error marking expired DB session {session_id}: {e}")
+            del jam_approval_conversations[user_id]
+            expired_count += 1
+            print(f"🧹 EXPIRED: Cleared timed-out trivia approval for user {user_id}")
+
+    # 2. Weekly announcement approvals (120 min inactivity timeout)
+    for user_id, conv in list(weekly_announcement_approvals.items()):
+        last_activity = conv.get('last_activity') or uk_now
+        if uk_now > last_activity + timedelta(minutes=120):
+            del weekly_announcement_approvals[user_id]
+            expired_count += 1
+            print(f"🧹 EXPIRED: Cleared timed-out weekly announcement approval for user {user_id}")
+
+    # 3. Game review & sync approvals (180 min inactivity timeout)
+    for user_id, conv in list(game_review_conversations.items()):
+        last_activity = conv.get('last_activity') or uk_now
+        if uk_now > last_activity + timedelta(minutes=180):
+            del game_review_conversations[user_id]
+            expired_count += 1
+            print(f"🧹 EXPIRED: Cleared timed-out game review approval for user {user_id}")
+
+    for user_id, conv in list(sync_approval_conversations.items()):
+        started_at = conv.get('last_activity') or conv.get('started_at') or uk_now
+        if uk_now > started_at + timedelta(minutes=180):
+            del sync_approval_conversations[user_id]
+            expired_count += 1
+            print(f"🧹 EXPIRED: Cleared timed-out sync approval for user {user_id}")
+
+    # If we cleared a timed-out conversation and more items are waiting, advance the queue
+    if expired_count > 0 and len(jam_approval_queue) > 0:
+        print(f"🔄 EXPIRED CLEANUP: Advancing approval queue ({len(jam_approval_queue)} waiting)")
+        await process_next_approval()
+
+    return expired_count
 
 
 def cleanup_jam_approval_conversations():
@@ -250,22 +573,66 @@ async def handle_jam_approval_conversation(message: discord.Message) -> None:
 
     # ✅ FIX #1: Check for escape command
     if check_escape_command(content):
+        session_id = conversation.get('data', {}).get('session_id') or conversation.get('session_id')
+        if session_id and db:
+            try:
+                db.complete_approval_session(session_id, 'cancelled')
+            except Exception as e:
+                print(f"⚠️ Failed to mark cancelled session {session_id}: {e}")
+
+        if user_id in jam_approval_conversations:
+            del jam_approval_conversations[user_id]
+
+        queue_length = get_queue_length()
+        queue_note = (
+            f"📬 **Moving to next approval...** ({queue_length} remaining in queue)\n\n"
+            if queue_length > 0 else ""
+        )
         await message.reply(
             f"❌ **Approval Cancelled**\n\n"
-            f"The question approval process has been cancelled at your request. "
-            f"The pending question has been discarded.\n\n"
-            f"*You can start a new approval with `!approvequestion auto`*"
+            f"The question approval process has been cancelled at your request.\n\n"
+            f"{queue_note}"
+            f"*To resume or review any pending approvals, type `!approvals` (or `!approvequestion auto`).*"
         )
-        if user_id in jam_approval_conversations:
-            del jam_approval_conversations[user_id]
+        if queue_length > 0:
+            await process_next_approval()
         return
 
-    # ✅ FIX #1: Check conversation health
-    is_healthy, error_message = check_conversation_health(conversation, max_age_minutes=60)
-    if not is_healthy:
-        await send_conversation_expired_message(message, "question approval", error_message or "Conversation health check failed")
+    # Unified timeout check (3 hours of inactivity) + loop/invalid-input health check
+    timeout_minutes = 180
+    last_activity = conversation.get('last_activity') or conversation.get('initiated_at') or datetime.now(ZoneInfo("Europe/London"))
+    is_timed_out = datetime.now(ZoneInfo("Europe/London")) > last_activity + timedelta(minutes=timeout_minutes)
+    is_healthy, health_error = check_conversation_health(conversation, max_age_minutes=timeout_minutes * 4)
+
+    if is_timed_out or not is_healthy:
+        print(f"⌛️ JAM APPROVAL: Detected expired/unhealthy conversation for user {user_id}. Cleaning up.")
+
+        session_id = conversation.get('data', {}).get('session_id') or conversation.get('session_id')
+        if session_id and db:
+            try:
+                db.complete_approval_session(session_id, 'expired')
+            except Exception as e:
+                print(f"⚠️ Failed to mark expired session {session_id}: {e}")
+
         if user_id in jam_approval_conversations:
             del jam_approval_conversations[user_id]
+
+        queue_length = get_queue_length()
+        pending_note = (
+            f"You still have **{queue_length}** item(s) waiting in the approval queue.\n\n"
+            if queue_length > 0
+            else "Any unreviewed questions remain safely saved in the database.\n\n"
+        )
+        reason_line = f"**Reason:** {health_error}\n\n" if (not is_timed_out and health_error) else ""
+
+        await message.reply(
+            f"⌛️ **Approval session timed out.**\n\n"
+            f"{reason_line}"
+            f"{pending_note}"
+            f"**To restart approvals:**\n"
+            f"• Type **`!approvals`** (or **`!clearapprovals`**) to resume with the next pending item\n"
+            f"• Or use `!approvequestion auto` to load pending trivia questions"
+        )
         return
 
     # Handle pre-trivia approval context
@@ -285,14 +652,23 @@ async def handle_jam_approval_conversation(message: discord.Message) -> None:
                 try:
                     db.set_config_value('trivia_approved_question_id', str(question_id))
                     print(f"✅ FIX #2: Stored approved question ID {question_id} for 11:00 AM posting")
-                    await message.reply("✅ **Pre-Trivia Question Approved.** Question #{} will be posted automatically at 11:00 AM.".format(question_id))
+                    reply_text = "✅ **Pre-Trivia Question Approved.** Question #{} will be posted automatically at 11:00 AM.".format(question_id)
                 except Exception as e:
                     print(f"⚠️ FIX #2: Failed to store approved question ID: {e}")
-                    await message.reply("✅ **Pre-Trivia Question Approved.** It will be posted automatically at 11:00 AM.")
+                    reply_text = "✅ **Pre-Trivia Question Approved.** It will be posted automatically at 11:00 AM."
             else:
-                await message.reply("✅ **Pre-Trivia Question Approved.** It will be posted automatically at 11:00 AM.")
+                reply_text = "✅ **Pre-Trivia Question Approved.** It will be posted automatically at 11:00 AM."
 
-            del jam_approval_conversations[user_id]
+            if user_id in jam_approval_conversations:
+                del jam_approval_conversations[user_id]
+
+            queue_length = get_queue_length()
+            if queue_length > 0:
+                reply_text += f"\n\n📬 **Resuming approval queue...** ({queue_length} remaining)"
+            await message.reply(reply_text)
+
+            if queue_length > 0:
+                await process_next_approval()
         elif content == '2':  # Reject
             # Mark the rejected question as rejected
             question_data = conversation.get('data', {}).get('question_data', {})
@@ -351,6 +727,8 @@ async def handle_jam_approval_conversation(message: discord.Message) -> None:
                         "• Generate a new question with `!generatequestions 1`\n"
                         "• Start trivia manually with `!starttrivia` at 11:00 AM"
                     )
+                    if get_queue_length() > 0:
+                        await process_next_approval()
             except Exception as e:
                 print(f"❌ Error fetching replacement question: {e}")
                 await message.reply(
@@ -358,31 +736,6 @@ async def handle_jam_approval_conversation(message: discord.Message) -> None:
                 )
         else:
             await message.reply("⚠️ Invalid input. Please respond with **1** (Approve) or **2** (Reject).")
-        return
-
-    timeout_minutes = 180  # 3 hours - extended for flexible approval timing
-    last_activity = conversation.get('last_activity', datetime.now(ZoneInfo("Europe/London")))
-    if datetime.now(ZoneInfo("Europe/London")) > last_activity + timedelta(minutes=timeout_minutes):
-        print(f"⌛️ JAM APPROVAL: Detected expired conversation for user {user_id}. Cleaning up.")
-
-        # Mark as expired in the database if a session ID exists
-        session_id = conversation.get('session_id')
-        if session_id:
-            db.complete_approval_session(session_id, 'expired')
-
-        # Remove from memory
-        del jam_approval_conversations[user_id]
-
-        # Inform the user and stop processing.
-        question_id_for_command = (conversation.get('data', {}).get('question_data', {}).get('id', 'Unknown'))
-        await message.reply(
-            f"⌛️ **Approval session timed out.**\n\n"
-            f"Your previous conversation has ended due to inactivity.\n\n"
-            f"**To Resume:**\n"
-            f"• Use `!approvequestion auto` to pick up the next pending question\n"
-            f"• Use `!approvequestion {question_id_for_command}` to restart approval for this specific question\n"
-            f"• Use `!resetapproval` if you encounter any issues starting a new session"
-        )
         return
 
     # Only JAM can use this conversation
@@ -479,6 +832,9 @@ async def handle_jam_approval_conversation(message: discord.Message) -> None:
                         print(f"❌ Error saving approved question: {e}")
                         await message.reply("❌ **Error saving approved question.** Database operation failed.")
 
+                # Record processed question so it can never be shown again in this session
+                record_processed_question(question_data)
+
                 # Clean up conversation FIRST
                 session_id = data.get('session_id')
                 if session_id and db:
@@ -498,6 +854,8 @@ async def handle_jam_approval_conversation(message: discord.Message) -> None:
                     await process_next_approval()
                 else:
                     print(f"✅ FIX: Queue empty after approval")
+
+                return  # ✅ CRITICAL FIX: Prevent falling through and overwriting next queued conversation!
 
             elif content in ['2', 'modify', 'edit', 'change']:
                 # Switch to template modification mode
@@ -543,6 +901,17 @@ async def handle_jam_approval_conversation(message: discord.Message) -> None:
                 else:
                     # Question not in database yet (shouldn't happen with new flow, but handle gracefully)
                     print(f"⚠️ REJECTION: Question has no ID, cannot mark as rejected in database")
+
+                # Record processed question so it is automatically skipped if seen again
+                record_processed_question(question_data)
+
+                # Complete database approval session if present
+                session_id = data.get('session_id')
+                if session_id and db:
+                    try:
+                        db.complete_approval_session(session_id, 'rejected')
+                    except Exception as e:
+                        print(f"⚠️ Failed to complete database session {session_id}: {e}")
 
                 # ✅ CRITICAL FIX: Get queue length BEFORE clearing conversation
                 queue_length = get_queue_length()
@@ -652,7 +1021,7 @@ async def handle_jam_approval_conversation(message: discord.Message) -> None:
             del jam_approval_conversations[user_id]
 
 
-async def start_jam_question_approval(question_data: Dict[str, Any]) -> bool:
+async def start_jam_question_approval(question_data: Dict[str, Any], paused_label: Optional[str] = None) -> bool:
     """Start JAM approval workflow for a generated trivia question with persistent storage"""
     try:
         print(
@@ -746,7 +1115,18 @@ async def start_jam_question_approval(question_data: Dict[str, Any]) -> bool:
         question_type = question_data.get('question_type') or 'single_answer'
         category = question_data.get('category') or 'ai_generated'
 
+        queue_remaining = get_queue_length()
+        paused_notice = (
+            f"⏸️ *Paused {paused_label} to handle this item first — it will resume automatically after.*\n\n"
+            if paused_label else ""
+        )
+        queue_footer = (
+            f"\n\n⏳ **Queue Status:** {queue_remaining} more approval(s) waiting after this one."
+            if queue_remaining > 0 else ""
+        )
+
         approval_msg = (
+            f"{paused_notice}"
             f"🧠 **TRIVIA QUESTION APPROVAL REQUIRED**\n\n"
             f"A new trivia question has been generated and requires your approval before being added to the database.\n\n"
             f"**Question Type:** {question_type.replace('_', ' ').title()}\n"
@@ -769,7 +1149,8 @@ async def start_jam_question_approval(question_data: Dict[str, Any]) -> bool:
             f"**1.** ✅ **Approve** - Add this question to the database as-is\n"
             f"**2.** ✏️ **Modify** - Edit question and/or answer\n"
             f"**3.** ❌ **Reject** - Discard this question and generate an alternative\n\n"
-            f"Please respond with **1**, **2**, or **3**.\n\n"
+            f"Please respond with **1**, **2**, or **3**."
+            f"{queue_footer}\n\n"
             f"*Question approval required for Trivia Tuesday deployment.*"
         )
 
@@ -825,7 +1206,7 @@ async def start_jam_question_approval(question_data: Dict[str, Any]) -> bool:
         return False
 
 
-async def start_pre_trivia_approval(question_data: Dict[str, Any]) -> bool:
+async def start_pre_trivia_approval(question_data: Dict[str, Any], paused_label: Optional[str] = None) -> bool:
     """Start pre-trivia approval workflow (1 hour before Trivia Tuesday)"""
     try:
         # Get bot instance
@@ -885,7 +1266,13 @@ async def start_pre_trivia_approval(question_data: Dict[str, Any]) -> bool:
         uk_now = datetime.now(ZoneInfo("Europe/London"))
         trivia_time = uk_now.replace(hour=11, minute=0, second=0, microsecond=0)
 
+        paused_notice = (
+            f"⏸️ *Paused {paused_label} to handle today's time-sensitive Trivia Tuesday approval first — it will resume automatically after.*\n\n"
+            if paused_label else ""
+        )
+
         pre_approval_msg = (
+            f"{paused_notice}"
             f"⏰ **TRIVIA TUESDAY - PRE-APPROVAL REQUIRED**\n\n"
             f"Trivia Tuesday begins in 1 hour ({trivia_time.strftime('%H:%M UK time')}). "
             f"The following question has been selected for today's session:\n\n"
@@ -937,16 +1324,21 @@ def is_jam_approval_active() -> bool:
     return has_active_conversation
 
 
-async def _send_weekly_announcement_approval(announcement_id: int, content: str, day: str):
+async def _send_weekly_announcement_approval(
+    announcement_id: int,
+    content: str,
+    day: str,
+    paused_label: Optional[str] = None,
+) -> bool:
     """Internal function to actually send weekly announcement approval to JAM."""
     try:
         bot = _get_bot_instance()
         if not bot:
-            return
+            return False
 
         jam_user = await bot.fetch_user(JAM_USER_ID)
         if not jam_user:
-            return
+            return False
 
         # ✅ FIX: Defensive cleanup - clear ANY conflicting conversation states before starting
         try:
@@ -968,15 +1360,19 @@ async def _send_weekly_announcement_approval(announcement_id: int, content: str,
 
         # Show queue status
         queue_length = get_queue_length()
-        queue_status = f" ({queue_length + 1} of {queue_length + 1})" if queue_length > 0 else ""
+        paused_notice = (
+            f"⏸️ *Paused {paused_label} to handle your time-sensitive {day.title()} announcement first — it will resume automatically after.*\n\n"
+            if paused_label else ""
+        )
 
         weekly_announcement_approvals[JAM_USER_ID] = {
             'step': 'approval', 'announcement_id': announcement_id, 'day': day,
-            'original_content': content, 'last_activity': uk_now
+            'original_content': content, 'last_activity': uk_now, 'initiated_at': uk_now
         }
 
         approval_msg = (
-            f"🤖 **{day.title()} Announcement Approval Required**{queue_status}\n\n"
+            f"{paused_notice}"
+            f"🤖 **{day.title()} Announcement Approval Required**\n\n"
             f"The following message has been generated for this morning's greeting. Please review and approve.\n\n"
             f"```\n{content}\n```\n"
             f"**Available Actions:**\n"
@@ -989,12 +1385,14 @@ async def _send_weekly_announcement_approval(announcement_id: int, content: str,
         )
 
         if queue_length > 0:
-            approval_msg += f"\n\n⏳ **Queue Status:** {queue_length} more approvals pending after this one"
+            approval_msg += f"\n\n⏳ **Queue Status:** {queue_length} more approval(s) pending after this one"
 
         await jam_user.send(approval_msg)
         print(f"✅ Sent {day.title()} announcement to JAM for approval.")
+        return True
     except Exception as e:
         print(f"❌ Error sending weekly announcement approval: {e}")
+        return False
 
 
 async def save_final_modifications(message, data: Dict[str, Any], user_id: int):
@@ -1027,6 +1425,18 @@ async def save_final_modifications(message, data: Dict[str, Any], user_id: int):
         )
 
         if question_id:
+            # Retire the original pending_approval row so it isn't restored on bot restart
+            original_id = original_data.get('id')
+            if original_id and original_id != question_id:
+                try:
+                    db.trivia.reject_trivia_question(original_id)  # type: ignore
+                    print(f"✅ Retired original unedited pending question #{original_id}")
+                except Exception as retire_err:
+                    print(f"⚠️ Could not retire original pending question #{original_id}: {retire_err}")
+
+            record_processed_question(original_data)
+            record_processed_question({'id': question_id, 'question_text': final_question})
+
             # Show summary of all changes
             changes_summary = []
             if data.get('modified_question'):

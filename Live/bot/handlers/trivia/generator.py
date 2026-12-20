@@ -911,10 +911,11 @@ Each object in the JSON array MUST follow this exact format:
                     random.shuffle(opts)
                     q_data["multiple_choice_options"] = opts
 
-                # Check for duplicates before accepting
+                # Check for duplicates before accepting (including answer-based & queued/recent checks)
                 duplicate_info = current_db.check_question_duplicate(
                     q_data["question_text"],  # type: ignore
-                    similarity_threshold=0.8
+                    similarity_threshold=0.8,
+                    question_answer=q_data.get("correct_answer"),
                 )
 
                 if duplicate_info:
@@ -922,6 +923,19 @@ Each object in the JSON array MUST follow this exact format:
                         f"🔍 TRIVIA DIRECTOR: Duplicate detected: "
                         f"{duplicate_info['similarity_score']:.2f} similarity to question #{duplicate_info['duplicate_id']}")
                     continue  # Skip this specific duplicate
+
+                # Also skip if an identical question is already queued, active, or just processed
+                try:
+                    from ..conversations.trivia_approval import (
+                        _is_duplicate_in_queue_or_active,
+                        is_question_already_processed,
+                    )
+                    already_done, reason = is_question_already_processed(q_data)
+                    if already_done or _is_duplicate_in_queue_or_active('trivia_question', q_data):
+                        print(f"🔍 TRIVIA DIRECTOR: Skipping question already queued/processed ({reason or 'in queue'})")
+                        continue
+                except Exception:
+                    pass
 
                 # Add metadata
                 q_data.update({  # type: ignore
@@ -1122,10 +1136,11 @@ Generate diverse, engaging questions about Jonesy's gaming journey."""
                     error_count += 1
                     continue
 
-                # Check for duplicates
+                # Check for duplicates (including answer-based check)
                 duplicate_info = current_db.check_question_duplicate(
                     question_text,
-                    similarity_threshold=0.8
+                    similarity_threshold=0.8,
+                    question_answer=correct_answer,
                 )
 
                 if duplicate_info:

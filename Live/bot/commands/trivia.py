@@ -997,12 +997,16 @@ class TriviaCommands(commands.Cog):
                         await ctx.send("✅ **No pending questions.** All questions have been approved. Use `!approvequestion generate` to create new ones.")
                         return
 
-                    from ..handlers.conversations import add_to_approval_queue, process_next_approval
+                    from ..handlers.conversations import (
+                        PRIORITY_TRIVIA_POOL,
+                        add_to_approval_queue,
+                        process_next_approval,
+                    )
                     for q in pending_questions:
                         add_to_approval_queue(
                             item_type='trivia_question',
                             data=q,
-                            priority=5,
+                            priority=PRIORITY_TRIVIA_POOL,
                             source='manual_auto_approval'
                         )
 
@@ -1066,16 +1070,32 @@ class TriviaCommands(commands.Cog):
                     await ctx.send("❌ **Error retrieving question.** Database error or question may not exist.")
                     return
 
-            # Send to JAM for approval
+            # Send to JAM for approval via queue (ensures one message at a time)
             if question_data:
                 try:
-                    approval_success = await start_jam_question_approval(question_data)
+                    from ..handlers.conversations import (
+                        PRIORITY_TRIVIA_POOL,
+                        add_to_approval_queue,
+                        is_jam_approval_active,
+                        process_next_approval,
+                    )
 
-                    if approval_success:
-                        # Success message sent above, add context
-                        await ctx.send(f"💬 **JAM will receive a DM with approval options.** They can approve, modify, or reject the question.\n\n*Approval conversation will remain active for 24 hours to accommodate late responses.*")
+                    pos = add_to_approval_queue(
+                        item_type='trivia_question',
+                        data=question_data,
+                        priority=PRIORITY_TRIVIA_POOL,
+                        source='manual_approvequestion'
+                    )
+                    if pos < 0:
+                        await ctx.send("ℹ️ **Question skipped:** This question is already queued, active, or previously processed.")
+                    elif is_jam_approval_active():
+                        await ctx.send(f"📋 **Added to approval queue** (position #{pos + 1}). It will be sent automatically after your current approval finishes.")
                     else:
-                        await ctx.send("❌ **Failed to send approval request to JAM.** They may have DMs disabled or system error occurred.")
+                        approval_success = await process_next_approval()
+                        if approval_success:
+                            await ctx.send(f"💬 **JAM will receive a DM with approval options.** They can approve, modify, or reject the question.")
+                        else:
+                            await ctx.send("❌ **Failed to send approval request to JAM.** They may have DMs disabled or system error occurred.")
 
                 except Exception as e:
                     logger.error(f"Error starting JAM approval workflow: {e}")
@@ -1514,7 +1534,11 @@ class TriviaCommands(commands.Cog):
             cat_msg = f" for category **{category}**" if category else ""
             await ctx.send(f"🧠 **Manual Question Generation**\n\nGenerating {count} trivia question(s){cat_msg} for your approval... This may take a moment.")
 
-            from ..handlers.conversations import start_jam_question_approval
+            from ..handlers.conversations import (
+                PRIORITY_TRIVIA_POOL,
+                add_to_approval_queue,
+                process_next_approval,
+            )
             from ..handlers.trivia.generator import generate_ai_trivia_question
 
             successful_generations = 0
@@ -1536,20 +1560,38 @@ class TriviaCommands(commands.Cog):
                             if successful_generations >= count:
                                 break
 
-                            # Send each question for approval
-                            approval_sent = await start_jam_question_approval(question_data)
+                            # Persist as pending_approval so it survives restarts and duplicate checks see it
+                            if db and not question_data.get('id'):
+                                q_id = db.add_trivia_question(  # type: ignore
+                                    question_text=question_data['question_text'],
+                                    question_type=question_data.get('question_type', 'single_answer'),
+                                    correct_answer=question_data.get('correct_answer'),
+                                    multiple_choice_options=question_data.get('multiple_choice_options'),
+                                    is_dynamic=question_data.get('is_dynamic', False),
+                                    dynamic_query_type=question_data.get('dynamic_query_type'),
+                                    submitted_by_user_id=None,
+                                    category=question_data.get('category', 'ai_generated'),
+                                    difficulty_level=question_data.get('difficulty_level', 2),
+                                    status='pending_approval'
+                                )
+                                if q_id:
+                                    question_data['id'] = q_id
 
-                            if approval_sent:
+                            # Queue each question instead of sending all at once
+                            pos = add_to_approval_queue(
+                                item_type='trivia_question',
+                                data=question_data,
+                                priority=PRIORITY_TRIVIA_POOL,
+                                source=f'manual_generate_{successful_generations + 1}'
+                            )
+
+                            if pos >= 0:
                                 successful_generations += 1
                                 logger.info(
-                                    f"Generated and sent question {successful_generations}/{count} for approval")
-
-                                # Brief delay between questions to avoid overwhelming
-                                if successful_generations < count:
-                                    await asyncio.sleep(3)
+                                    f"Generated and queued question {successful_generations}/{count} for approval (pos {pos})")
                             else:
                                 failed_generations += 1
-                                logger.warning(f"Failed to send question for approval")
+                                logger.warning("Skipped duplicate/already-processed generated question")
                     else:
                         failed_generations += 1
                         logger.warning(f"Failed to generate questions on API call {api_calls}")
@@ -1559,6 +1601,9 @@ class TriviaCommands(commands.Cog):
                     failed_generations += 1
                     logger.error(f"Error generating question {api_calls}/{count}: {gen_error}")
                     await asyncio.sleep(2)
+
+            if successful_generations > 0:
+                await process_next_approval()
 
             # Send summary
             if successful_generations > 0:

@@ -615,11 +615,11 @@ class UtilityCommands(commands.Cog):
             traceback.print_exc()
             await ctx.send(f"❌ **System error occurred:** {str(e)}")
 
-    @commands.command(name="clearapprovals")
+    @commands.command(name="clearapprovals", aliases=["approvals", "resumeapprovals"])
     async def clear_approvals(self, ctx):
         """
-        Clear stuck approval conversations (JAM only).
-        Use this if the approval system gets stuck and won't process new items.
+        Clear stuck approval conversations and resume pending approvals (JAM only).
+        Use `!approvals` (or `!clearapprovals`) if a session timed out or got stuck.
         """
         # Only JAM can use this command
         if ctx.author.id != JAM_USER_ID:
@@ -628,6 +628,8 @@ class UtilityCommands(commands.Cog):
 
         try:
             from ..handlers.conversations import (
+                PRIORITY_TRIVIA_POOL,
+                add_to_approval_queue,
                 game_review_conversations,
                 get_queue_length,
                 jam_approval_conversations,
@@ -661,32 +663,49 @@ class UtilityCommands(commands.Cog):
                 cleared_count += 1
                 cleared_types.append("sync approval")
 
-            # Check queue status
+            # Check queue status; if empty, reload any pending_approval trivia questions from DB
             queue_length = get_queue_length()
+            reloaded_from_db = 0
+            if queue_length == 0 and db and hasattr(db, 'get_pending_approval_questions'):
+                try:
+                    pending_qs = db.get_pending_approval_questions() or []
+                    for q in pending_qs:
+                        if add_to_approval_queue(
+                            item_type='trivia_question',
+                            data=q,
+                            priority=PRIORITY_TRIVIA_POOL,
+                            source='manual_resume_approvals'
+                        ) >= 0:
+                            reloaded_from_db += 1
+                    queue_length = get_queue_length()
+                except Exception as reload_err:
+                    print(f"⚠️ CLEARAPPROVALS: Error reloading pending questions from DB: {reload_err}")
+
+            reload_note = f" (reloaded {reloaded_from_db} pending question(s) from database)" if reloaded_from_db > 0 else ""
 
             if cleared_count > 0:
                 types_str = ", ".join(cleared_types)
                 await ctx.send(
                     f"✅ **Approval Conversations Cleared**\n\n"
                     f"Cleared {cleared_count} stuck conversation(s): {types_str}\n\n"
-                    f"📋 **Queue Status:** {queue_length} items pending\n\n"
+                    f"📋 **Queue Status:** {queue_length} item(s) pending{reload_note}\n\n"
                     f"*The approval system is now reset and ready for new items.*"
                 )
 
                 # Auto-trigger queue processing if there are items
                 if queue_length > 0:
-                    await ctx.send(f"🔄 **Auto-processing queue** ({queue_length} items)...")
+                    await ctx.send(f"🔄 **Auto-processing queue** ({queue_length} item(s))...")
                     await process_next_approval()
             else:
                 await ctx.send(
                     f"ℹ️ **No Stuck Conversations Found**\n\n"
                     f"Your approval system is already clear.\n\n"
-                    f"📋 **Queue Status:** {queue_length} items pending"
+                    f"📋 **Queue Status:** {queue_length} item(s) pending{reload_note}"
                 )
 
                 # Still trigger queue processing if there are items
                 if queue_length > 0:
-                    await ctx.send(f"🔄 **Processing pending queue** ({queue_length} items)...")
+                    await ctx.send(f"🔄 **Processing pending queue** ({queue_length} item(s))...")
                     await process_next_approval()
 
             print(f"✅ CLEARAPPROVALS: Cleared {cleared_count} conversations for JAM, queue: {queue_length}")

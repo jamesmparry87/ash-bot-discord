@@ -31,7 +31,12 @@ from .core import (
     sync_approval_conversations,
     weekly_announcement_approvals,
 )
-from .trivia_approval import add_to_approval_queue, get_queue_length, process_next_approval
+from .trivia_approval import (
+    PRIORITY_WEEKLY_ANNOUNCEMENT,
+    add_to_approval_queue,
+    get_queue_length,
+    process_next_approval,
+)
 from .utils import (
     _regenerate_weekly_announcement_content,
     amend_weekly_content_with_ai,
@@ -141,8 +146,8 @@ async def start_weekly_announcement_approval(announcement_id: int, content: str,
         # ✅ FIX #4: Use queue system to prevent conversation overlaps
         print(f"📋 Queueing {day.title()} announcement approval (ID: {announcement_id})")
 
-        # Determine priority based on day
-        priority = 5  # Default priority for weekly announcements
+        # Use standardized high priority for time-sensitive Monday/Friday greetings (09:00 deadline)
+        priority = PRIORITY_WEEKLY_ANNOUNCEMENT
         source = f"{day}_announcement"
 
         # Add to queue with announcement data
@@ -179,26 +184,49 @@ async def handle_weekly_announcement_approval(message: discord.Message):
         if announcement_id and db:
             db.update_announcement_status(announcement_id, 'cancelled')
 
+        if user_id in weekly_announcement_approvals:
+            del weekly_announcement_approvals[user_id]
+
+        queue_length = get_queue_length()
+        queue_note = (
+            f"\n\n📬 **Moving to next approval...** ({queue_length} remaining in queue)"
+            if queue_length > 0 else ""
+        )
         await message.reply(
             f"❌ **Approval Cancelled**\n\n"
             f"The weekly announcement approval has been cancelled at your request. "
-            f"No message will be sent today.\n\n"
-            f"*You can generate a new announcement tomorrow.*"
+            f"No message will be sent today.{queue_note}\n\n"
+            f"*To resume or review any pending approvals, type `!approvals`.*"
         )
-        if user_id in weekly_announcement_approvals:
-            del weekly_announcement_approvals[user_id]
+        if queue_length > 0:
+            await process_next_approval()
         return
 
-    # ✅ FIX #1: Check conversation health
+    # ✅ FIX #1: Check conversation health / timeout (2 hours for weekly announcements)
     is_healthy, error_message = check_conversation_health(convo, max_age_minutes=120)
     if not is_healthy:
-        await send_conversation_expired_message(message, "weekly announcement approval", error_message or "Conversation health check failed")
         announcement_id = convo.get('announcement_id')
         if announcement_id and db:
             db.update_announcement_status(announcement_id, 'cancelled')
         if user_id in weekly_announcement_approvals:
             del weekly_announcement_approvals[user_id]
+
+        queue_length = get_queue_length()
+        restart_hint = (
+            f"• Type **`!approvals`** (or **`!clearapprovals`**) to resume the {queue_length} item(s) waiting in the queue"
+            if queue_length > 0
+            else "• Type **`!approvals`** to check for any pending approvals, or regenerate the greeting manually"
+        )
+        await send_conversation_expired_message(
+            message,
+            "weekly announcement approval",
+            error_message or "Conversation health check failed",
+            restart_hint=restart_hint,
+        )
         return
+
+    # Refresh activity timestamp on valid interaction
+    convo['last_activity'] = datetime.now(ZoneInfo("Europe/London"))
 
     announcement_id = convo['announcement_id']
 
@@ -311,8 +339,14 @@ async def handle_weekly_announcement_approval(message: discord.Message):
                 await message.reply("❌ **Regeneration Failed:** The AI was unable to generate an alternative. Please try amending the message or cancel.")
         elif content == '5':
             db.update_announcement_status(announcement_id, 'cancelled')
-            await message.reply("❌ **Cancelled.** No message will be sent today.")
-            del weekly_announcement_approvals[user_id]
+            if user_id in weekly_announcement_approvals:
+                del weekly_announcement_approvals[user_id]
+            queue_length = get_queue_length()
+            if queue_length > 0:
+                await message.reply(f"❌ **Cancelled.** No message will be sent today.\n\n📬 Processing next approval ({queue_length} remaining)...")
+                await process_next_approval()
+            else:
+                await message.reply("❌ **Cancelled.** No message will be sent today.")
         else:
             await message.reply("⚠️ Invalid input. Please respond with 1, 2, 3, 4, or 5.")
 
@@ -375,12 +409,24 @@ async def handle_weekly_announcement_approval(message: discord.Message):
         elif content == '2':
             # Approve original and post
             db.update_announcement_status(announcement_id, 'approved')
-            await message.reply("✅ **Original Approved.** The message will be posted at 9:00 AM.")
-            del weekly_announcement_approvals[user_id]
+            if user_id in weekly_announcement_approvals:
+                del weekly_announcement_approvals[user_id]
+            queue_length = get_queue_length()
+            if queue_length > 0:
+                await message.reply(f"✅ **Original Approved.** The message will be posted at 9:00 AM.\n\n📬 Processing next approval ({queue_length} remaining)...")
+                await process_next_approval()
+            else:
+                await message.reply("✅ **Original Approved.** The message will be posted at 9:00 AM.")
         elif content == '3':
             db.update_announcement_status(announcement_id, 'cancelled')
-            await message.reply("❌ **Cancelled.** No message will be sent today.")
-            del weekly_announcement_approvals[user_id]
+            if user_id in weekly_announcement_approvals:
+                del weekly_announcement_approvals[user_id]
+            queue_length = get_queue_length()
+            if queue_length > 0:
+                await message.reply(f"❌ **Cancelled.** No message will be sent today.\n\n📬 Processing next approval ({queue_length} remaining)...")
+                await process_next_approval()
+            else:
+                await message.reply("❌ **Cancelled.** No message will be sent today.")
 
     elif convo['step'] == 'manual_editing':
         # User has provided their complete replacement text
