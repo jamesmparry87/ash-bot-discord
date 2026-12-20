@@ -1209,13 +1209,14 @@ async def start_jam_question_approval(question_data: Dict[str, Any], paused_labe
 async def start_pre_trivia_approval(question_data: Dict[str, Any], paused_label: Optional[str] = None) -> bool:
     """Start pre-trivia approval workflow (1 hour before Trivia Tuesday)"""
     try:
-        # Get bot instance
-        import sys
-        bot_instance = None
-        for name, obj in sys.modules.items():
-            if hasattr(obj, 'bot') and hasattr(obj.bot, 'user') and obj.bot.user:
-                bot_instance = obj.bot
-                break
+        # Get bot instance (centralized helper first, sys.modules fallback)
+        bot_instance = _get_bot_instance()
+        if not bot_instance:
+            import sys
+            for name, obj in sys.modules.items():
+                if hasattr(obj, 'bot') and hasattr(obj.bot, 'user') and obj.bot.user:
+                    bot_instance = obj.bot
+                    break
 
         if not bot_instance:
             print("❌ Could not find bot instance for pre-trivia approval")

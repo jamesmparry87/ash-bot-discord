@@ -1053,9 +1053,9 @@ class TriviaCommands(commands.Cog):
                         await ctx.send(f"❌ **Question #{question_id} not found.** Use `!listpendingquestions` to see available questions.")
                         return
 
-                    # Check question status
-                    if question_data.get('status') not in ['available', None]:
-                        await ctx.send(f"❌ **Question #{question_id} is not available for approval.** Status: {question_data.get('status', 'unknown')}")
+                    # Check question status (only pending_approval or unset questions need approval)
+                    if question_data.get('status') not in ['pending_approval', None]:
+                        await ctx.send(f"❌ **Question #{question_id} is not pending approval.** Status: {question_data.get('status', 'unknown')}")
                         return
 
                     # Calculate dynamic answer if needed
