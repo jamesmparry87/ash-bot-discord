@@ -1875,7 +1875,7 @@ class TriviaDatabase:
         try:
             with self.get_connection() as conn:
                 with conn.cursor() as cur:
-                    cur.execute("SELECT COUNT(*) FROM clip_lore WHERE batch_status = 'PENDING'")
+                    cur.execute("SELECT COUNT(*) FROM clip_lore WHERE batch_status IN ('PENDING', 'PROCESSING')")
                     row = cur.fetchone()
                     # RealDictCursor returns a dict-like object, usually with 'count' as the key for COUNT(*)
                     # To be safe, we can just get the first value from the dictionary's values
@@ -2021,19 +2021,40 @@ class TriviaDatabase:
             return False
 
     def get_pending_batch_clips(self) -> List[Dict[str, Any]]:
+        """Get all clips currently awaiting batch completion (PENDING or PROCESSING)."""
         conn = self.db.get_connection()
         try:
             with conn.cursor() as cursor:
                 cursor.execute(
                     """
-                    SELECT canonical_url, video_title, batch_job_id FROM clip_lore
-                    WHERE batch_status = 'PENDING'
+                    SELECT canonical_url, video_title, batch_job_id, batch_status FROM clip_lore
+                    WHERE batch_status IN ('PENDING', 'PROCESSING')
                     """
                 )
                 return cursor.fetchall()
         except Exception as e:
             print(f"Error getting pending clips: {e}")
             return []
+
+    def clear_batch_job_clips(self, batch_job_id: str) -> int:
+        """Remove uncompleted placeholder rows for a failed, cancelled, or expired batch job so they can be re-queued."""
+        conn = self.db.get_connection()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    """
+                    DELETE FROM clip_lore
+                    WHERE batch_job_id = %s
+                      AND batch_status IN ('PENDING', 'PROCESSING')
+                    """,
+                    (batch_job_id,)
+                )
+                deleted = cursor.rowcount
+                conn.commit()
+                return deleted
+        except Exception as e:
+            print(f"Error clearing batch job clips for {batch_job_id}: {e}")
+            return 0
 
     def update_clip_batch_job(self, canonical_url: str, batch_job_id: str) -> bool:
         conn = self.db.get_connection()

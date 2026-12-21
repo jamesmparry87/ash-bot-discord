@@ -43,8 +43,8 @@ def inspect_clip_lore(reset_stuck: bool = False, dry_run: bool = False):
             cur.execute("SELECT COALESCE(batch_status, 'COMPLETED (legacy)') as status, COUNT(*) as count FROM clip_lore GROUP BY batch_status")
             status_counts = cur.fetchall()
 
-            # 3. Pending batches check
-            cur.execute("SELECT id, canonical_url, batch_status, batch_job_id, created_at FROM clip_lore WHERE batch_status = 'PENDING'")
+            # 3. Pending / Processing batches check
+            cur.execute("SELECT id, canonical_url, batch_status, batch_job_id, created_at FROM clip_lore WHERE batch_status IN ('PENDING', 'PROCESSING')")
             pending_rows = cur.fetchall()
 
             # 4. Recent clips sample
@@ -63,21 +63,23 @@ def inspect_clip_lore(reset_stuck: bool = False, dry_run: bool = False):
 
             print(f"\nBatch Job Status:")
             print(f"  • db.trivia.has_pending_batch(): {has_pending}")
-            print(f"  • Active PENDING records: {len(pending_rows)}")
+            print(f"  • Active PENDING/PROCESSING records: {len(pending_rows)}")
 
             if pending_rows:
-                print("\n⚠️ Currently Pending Batches:")
-                for r in pending_rows:
-                    print(f"    - ID {r['id']} | Job: {r['batch_job_id']} | URL: {r['canonical_url']}")
+                print("\n⚠️ Currently Active/Stuck Batch Records (showing up to 10):")
+                for r in pending_rows[:10]:
+                    print(f"    - ID {r['id']} [{r['batch_status']}] | Job: {r['batch_job_id']} | URL: {r['canonical_url']}")
+                if len(pending_rows) > 10:
+                    print(f"    ... and {len(pending_rows) - 10} more.")
 
                 if reset_stuck:
                     if dry_run:
-                        print(f"\n🔍 [DRY RUN] Would reset {len(pending_rows)} stuck PENDING records so they can be re-queued.")
+                        print(f"\n🔍 [DRY RUN] Would reset {len(pending_rows)} stuck PENDING/PROCESSING records so they can be re-queued.")
                     else:
-                        print(f"\n🧹 Resetting {len(pending_rows)} stuck PENDING records...")
-                        cur.execute("DELETE FROM clip_lore WHERE batch_status = 'PENDING'")
+                        print(f"\n🧹 Resetting {len(pending_rows)} stuck PENDING/PROCESSING records...")
+                        cur.execute("DELETE FROM clip_lore WHERE batch_status IN ('PENDING', 'PROCESSING')")
                         conn.commit()
-                        print(f"✅ Successfully cleared {len(pending_rows)} stuck pending records.")
+                        print(f"✅ Successfully cleared {len(pending_rows)} stuck pending/processing records.")
             else:
                 print("  • No batches currently blocking new batch submissions.")
 

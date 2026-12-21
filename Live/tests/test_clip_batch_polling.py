@@ -1,0 +1,145 @@
+"""
+Tests for Gemini Batch API clip polling:
+- JOB_STATE_SUCCEEDED downloading via batch.dest.file_name and reading JSONL "key"
+- JOB_STATE_FAILED / EXPIRED cleanup via clear_batch_job_clips
+- 404 NOT_FOUND automatic recovery
+"""
+
+import asyncio
+import json
+import os
+import sys
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+LIVE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if LIVE_DIR not in sys.path:
+    sys.path.insert(0, LIVE_DIR)
+
+from bot.tasks import scheduled
+
+
+def _make_mock_bot_and_channel():
+    mock_msg = MagicMock()
+    mock_msg.add_reaction = AsyncMock()
+    mock_msg.remove_reaction = AsyncMock()
+
+    mock_channel = MagicMock()
+    mock_channel.fetch_message = AsyncMock(return_value=mock_msg)
+
+    mock_cog = MagicMock()
+    mock_cog.target_channel_id = 1210874007591718982
+
+    mock_jam = MagicMock()
+    mock_jam.send = AsyncMock()
+
+    mock_bot = MagicMock()
+    mock_bot.user = MagicMock()
+    mock_bot.get_cog = MagicMock(return_value=mock_cog)
+    mock_bot.get_channel = MagicMock(return_value=mock_channel)
+    mock_bot.fetch_user = AsyncMock(return_value=mock_jam)
+
+    return mock_bot, mock_msg, mock_jam
+
+
+def test_poll_gemini_batches_succeeded_downloads_dest_file_and_reacts():
+    """JOB_STATE_SUCCEEDED downloads batch.dest.file_name, parses JSONL 'key', updates DB, and adds ✅."""
+    mock_bot, mock_msg, mock_jam = _make_mock_bot_and_channel()
+
+    mock_db = MagicMock()
+    mock_db.trivia = MagicMock()
+    mock_db.trivia.get_pending_batch_clips = MagicMock(return_value=[
+        {"canonical_url": "https://www.twitch.tv/jonesyspacecat/clip/TestClip1", "batch_job_id": "batches/job123", "batch_status": "PROCESSING"}
+    ])
+    mock_db.trivia.update_clip_lore_from_batch = MagicMock(return_value=True)
+    mock_db.trivia.clear_batch_job_clips = MagicMock(return_value=0)
+    mock_db.log_token_usage = MagicMock()
+
+    clip_payload = {
+        "game_title": "Elden Ring",
+        "reaction": "Screamed in panic",
+        "trigger": "Ambushed by a Rune Bear",
+        "lore_summary": "Jonesy was ambushed by a Rune Bear while looting in Elden Ring.",
+        "notable_quote": "Oh no not the giant bear again run away!",
+        "emotion_category": "Terror",
+        "characters_involved": "Rune Bear",
+        "clip_outcome": "Death",
+    }
+    jsonl_line = json.dumps({
+        "key": "https://www.twitch.tv/jonesyspacecat/clip/TestClip1|999888777",
+        "response": {
+            "candidates": [{"content": {"parts": [{"text": json.dumps(clip_payload)}]}}],
+            "usageMetadata": {"promptTokenCount": 500, "candidatesTokenCount": 120},
+        },
+    }).encode("utf-8")
+
+    fake_batch = SimpleNamespace(
+        state=SimpleNamespace(name="JOB_STATE_SUCCEEDED"),
+        dest=SimpleNamespace(file_name="files/output-jsonl-123"),
+    )
+
+    mock_client = MagicMock()
+    mock_client.batches.get = MagicMock(return_value=fake_batch)
+    mock_client.files.download = MagicMock(return_value=jsonl_line)
+    mock_client.batches.delete = MagicMock()
+
+    with patch.object(scheduled, "get_bot_instance", return_value=mock_bot), \
+         patch.object(scheduled, "get_database", return_value=mock_db), \
+         patch("bot.handlers.ai_handler.gemini_batch_client", mock_client):
+        asyncio.run(scheduled.poll_gemini_batches.coro())
+
+    mock_client.files.download.assert_called_once_with(file="files/output-jsonl-123")
+    mock_db.trivia.update_clip_lore_from_batch.assert_called_once()
+    call_url, call_data = mock_db.trivia.update_clip_lore_from_batch.call_args.args
+    assert call_url == "https://www.twitch.tv/jonesyspacecat/clip/TestClip1"
+    assert call_data["batch_status"] == "COMPLETED"
+    assert call_data["game_title"] == "Elden Ring"
+    mock_msg.add_reaction.assert_awaited_once_with("✅")
+    mock_jam.send.assert_awaited()
+
+
+def test_poll_gemini_batches_failed_clears_stuck_rows():
+    """JOB_STATE_FAILED clears stuck placeholder rows and notifies JAM."""
+    mock_bot, _, mock_jam = _make_mock_bot_and_channel()
+
+    mock_db = MagicMock()
+    mock_db.trivia = MagicMock()
+    mock_db.trivia.get_pending_batch_clips = MagicMock(return_value=[
+        {"canonical_url": "https://www.twitch.tv/jonesyspacecat/clip/TestClip2", "batch_job_id": "batches/failed1", "batch_status": "PROCESSING"}
+    ])
+    mock_db.trivia.clear_batch_job_clips = MagicMock(return_value=12)
+
+    fake_batch = SimpleNamespace(state=SimpleNamespace(name="JOB_STATE_FAILED"), dest=None)
+    mock_client = MagicMock()
+    mock_client.batches.get = MagicMock(return_value=fake_batch)
+
+    with patch.object(scheduled, "get_bot_instance", return_value=mock_bot), \
+         patch.object(scheduled, "get_database", return_value=mock_db), \
+         patch("bot.handlers.ai_handler.gemini_batch_client", mock_client):
+        asyncio.run(scheduled.poll_gemini_batches.coro())
+
+    mock_db.trivia.clear_batch_job_clips.assert_called_once_with("batches/failed1")
+    mock_jam.send.assert_awaited_once()
+    assert "12" in mock_jam.send.call_args.args[0]
+
+
+def test_poll_gemini_batches_404_auto_clears_expired_job():
+    """404 NOT_FOUND from Gemini API automatically clears the expired batch's placeholder rows."""
+    mock_bot, _, _ = _make_mock_bot_and_channel()
+
+    mock_db = MagicMock()
+    mock_db.trivia = MagicMock()
+    mock_db.trivia.get_pending_batch_clips = MagicMock(return_value=[
+        {"canonical_url": "https://www.twitch.tv/jonesyspacecat/clip/OldClip", "batch_job_id": "batches/expired404", "batch_status": "PROCESSING"}
+    ])
+    mock_db.trivia.clear_batch_job_clips = MagicMock(return_value=998)
+
+    mock_client = MagicMock()
+    mock_client.batches.get = MagicMock(side_effect=RuntimeError("404 NOT_FOUND. Requested entity was not found."))
+
+    with patch.object(scheduled, "get_bot_instance", return_value=mock_bot), \
+         patch.object(scheduled, "get_database", return_value=mock_db), \
+         patch("bot.handlers.ai_handler.gemini_batch_client", mock_client):
+        asyncio.run(scheduled.poll_gemini_batches.coro())
+
+    mock_db.trivia.clear_batch_job_clips.assert_called_once_with("batches/expired404")

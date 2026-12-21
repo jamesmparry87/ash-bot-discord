@@ -391,15 +391,15 @@ class ClipTriviaCog(commands.Cog):
                 )
                 uploaded_files.append(uploaded_file)
 
-                # Append to JSONL
+                # Append to JSONL (Gemini Developer Batch API uses "key" for custom request IDs)
                 jsonl_obj = {
+                    "key": f"{canonical_url}|{msg.id}",
                     "request": {
                         "contents": [
                             {"role": "user", "parts": [
                                 {"fileData": {"fileUri": uploaded_file.uri, "mimeType": "video/mp4"}}, {"text": prompt}]}
                         ]
                     },
-                    "id": f"{canonical_url}|{msg.id}"  # Store both URL and Discord message ID as custom_id
                 }
                 jsonl_lines.append(json.dumps(jsonl_obj))
 

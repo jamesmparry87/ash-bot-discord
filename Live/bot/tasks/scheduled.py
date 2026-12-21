@@ -1671,16 +1671,29 @@ async def poll_gemini_batches():
     for job_id in batch_ids:
         try:
             batch = await asyncio.to_thread(gemini_batch_client.batches.get, name=job_id)
-            if batch.state == "SUCCEEDED":
-                print(f"🎬 Batch {job_id} completed successfully! Processing output...")
-                # Download output
+            raw_state = getattr(batch, "state", None)
+            state_name = getattr(raw_state, "name", str(raw_state or "")).upper()
+
+            if state_name in ("SUCCEEDED", "JOB_STATE_SUCCEEDED", "PARTIALLY_SUCCEEDED", "JOB_STATE_PARTIALLY_SUCCEEDED"):
+                print(f"🎬 Batch {job_id} completed ({state_name})! Processing output...")
+                # Download output via modern google-genai SDK (batch.dest.file_name), with legacy fallback
                 import json
                 import urllib.request
 
-                output_uri = batch.output_uri
-                req = urllib.request.Request(output_uri)
-                with urllib.request.urlopen(req) as response:
-                    output_data = response.read().decode('utf-8')
+                output_data = ""
+                dest = getattr(batch, "dest", None)
+                output_file_name = getattr(dest, "file_name", None) if dest else None
+                output_uri = getattr(batch, "output_uri", None)
+
+                if output_file_name:
+                    raw_bytes = await asyncio.to_thread(gemini_batch_client.files.download, file=output_file_name)
+                    output_data = raw_bytes.decode("utf-8") if isinstance(raw_bytes, (bytes, bytearray)) else str(raw_bytes)
+                elif output_uri:
+                    req = urllib.request.Request(output_uri)
+                    with urllib.request.urlopen(req) as response:
+                        output_data = response.read().decode('utf-8')
+                else:
+                    print(f"⚠️ Batch {job_id} succeeded but had no output file_name or output_uri")
 
                 channel = bot.get_channel(
                     bot.get_cog("ClipTriviaCog").target_channel_id) if bot.get_cog("ClipTriviaCog") else None
@@ -1694,8 +1707,11 @@ async def poll_gemini_batches():
                         continue
                     try:
                         obj = json.loads(line)
-                        custom_id = obj.get("id")
-                        canonical_url, msg_id_str = custom_id.split("|", 1)
+                        custom_id = obj.get("key") or obj.get("id")
+                        if not custom_id or "|" not in str(custom_id):
+                            print(f"⚠️ Skipping batch output line without valid custom_id: {str(line)[:120]}")
+                            continue
+                        canonical_url, msg_id_str = str(custom_id).split("|", 1)
                         msg_id = int(msg_id_str)
 
                         response_text = obj.get(
@@ -1827,22 +1843,45 @@ async def poll_gemini_batches():
                 except Exception as e:
                     print(f"Failed to DM JAM about batch completion: {e}")
 
+                # Release any leftover placeholder rows for this job that weren't in the output
+                try:
+                    leftover = db.trivia.clear_batch_job_clips(job_id)  # type: ignore
+                    if leftover > 0:
+                        print(f"🧹 Released {leftover} unreturned placeholder clip(s) from completed batch {job_id}")
+                except Exception as clear_err:
+                    print(f"⚠️ Failed to clear leftover rows for batch {job_id}: {clear_err}")
+
                 # Clean up Gemini API Files to save space
                 try:
                     await asyncio.to_thread(gemini_batch_client.batches.delete, name=job_id)
                 except Exception as del_err:
                     print(f"Failed to delete batch job from API: {del_err}")
 
-            elif batch.state == "FAILED":
-                print(f"❌ Batch {job_id} failed!")
-                # Mark them as failed in DB or remove pending status
-                for row in pending:  # type: ignore
-                    if row.get('batch_job_id') == job_id:
-                        # Revert status so it can be retried or debugged
-                        # db.trivia.update_clip_batch_job(row.get('canonical_url'), None) # Simplest approach
-                        pass
+            elif state_name in ("FAILED", "JOB_STATE_FAILED", "CANCELLED", "JOB_STATE_CANCELLED", "EXPIRED", "JOB_STATE_EXPIRED"):
+                print(f"❌ Batch {job_id} ended with state {state_name}! Clearing stuck placeholder rows...")
+                cleared = db.trivia.clear_batch_job_clips(job_id)  # type: ignore
+                print(f"🧹 Cleared {cleared} stuck clip row(s) for {state_name} batch {job_id}")
+                try:
+                    from ..config import JAM_USER_ID
+                    jam = await bot.fetch_user(JAM_USER_ID)
+                    if jam:
+                        await jam.send(
+                            f"⚠️ **Clip Batch Job {state_name}**\n"
+                            f"Job ID: `{job_id}`\n"
+                            f"• Cleared **{cleared}** stuck placeholder clip(s) so they will be retried in the next evening batch."
+                        )
+                except Exception as dm_err:
+                    print(f"Failed to DM JAM about failed batch: {dm_err}")
         except Exception as e:
-            print(f"Error polling batch {job_id}: {e}")
+            err_str = str(e)
+            print(f"Error polling batch {job_id}: {err_str}")
+            if "404" in err_str or "NOT_FOUND" in err_str.upper():
+                print(f"🧹 Batch {job_id} no longer exists on Gemini API (404). Clearing stuck rows...")
+                try:
+                    cleared = db.trivia.clear_batch_job_clips(job_id)  # type: ignore
+                    print(f"✅ Cleared {cleared} expired placeholder clip(s) for missing batch {job_id}")
+                except Exception as clear_err:
+                    print(f"⚠️ Failed to clear missing batch {job_id}: {clear_err}")
 
 
 @tasks.loop(hours=24)
