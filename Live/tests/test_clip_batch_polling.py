@@ -5,6 +5,7 @@ Tests for Gemini Batch API clip polling:
 - 404 NOT_FOUND automatic recovery
 """
 
+from bot.tasks import scheduled
 import asyncio
 import json
 import os
@@ -15,8 +16,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 LIVE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if LIVE_DIR not in sys.path:
     sys.path.insert(0, LIVE_DIR)
-
-from bot.tasks import scheduled
 
 
 def _make_mock_bot_and_channel():
@@ -48,9 +47,12 @@ def test_poll_gemini_batches_succeeded_downloads_dest_file_and_reacts():
 
     mock_db = MagicMock()
     mock_db.trivia = MagicMock()
-    mock_db.trivia.get_pending_batch_clips = MagicMock(return_value=[
-        {"canonical_url": "https://www.twitch.tv/jonesyspacecat/clip/TestClip1", "batch_job_id": "batches/job123", "batch_status": "PROCESSING"}
-    ])
+    mock_db.trivia.get_pending_batch_clips = MagicMock(
+        return_value=[
+            {
+                "canonical_url": "https://www.twitch.tv/jonesyspacecat/clip/TestClip1",
+                "batch_job_id": "batches/job123",
+                "batch_status": "PROCESSING"}])
     mock_db.trivia.update_clip_lore_from_batch = MagicMock(return_value=True)
     mock_db.trivia.clear_batch_job_clips = MagicMock(return_value=0)
     mock_db.log_token_usage = MagicMock()
@@ -84,8 +86,8 @@ def test_poll_gemini_batches_succeeded_downloads_dest_file_and_reacts():
     mock_client.batches.delete = MagicMock()
 
     with patch.object(scheduled, "get_bot_instance", return_value=mock_bot), \
-         patch.object(scheduled, "get_database", return_value=mock_db), \
-         patch("bot.handlers.ai_handler.gemini_batch_client", mock_client):
+            patch.object(scheduled, "get_database", return_value=mock_db), \
+            patch("bot.handlers.ai_handler.gemini_batch_client", mock_client):
         asyncio.run(scheduled.poll_gemini_batches.coro())
 
     mock_client.files.download.assert_called_once_with(file="files/output-jsonl-123")
@@ -104,9 +106,12 @@ def test_poll_gemini_batches_failed_clears_stuck_rows():
 
     mock_db = MagicMock()
     mock_db.trivia = MagicMock()
-    mock_db.trivia.get_pending_batch_clips = MagicMock(return_value=[
-        {"canonical_url": "https://www.twitch.tv/jonesyspacecat/clip/TestClip2", "batch_job_id": "batches/failed1", "batch_status": "PROCESSING"}
-    ])
+    mock_db.trivia.get_pending_batch_clips = MagicMock(
+        return_value=[
+            {
+                "canonical_url": "https://www.twitch.tv/jonesyspacecat/clip/TestClip2",
+                "batch_job_id": "batches/failed1",
+                "batch_status": "PROCESSING"}])
     mock_db.trivia.clear_batch_job_clips = MagicMock(return_value=12)
 
     fake_batch = SimpleNamespace(state=SimpleNamespace(name="JOB_STATE_FAILED"), dest=None)
@@ -114,8 +119,8 @@ def test_poll_gemini_batches_failed_clears_stuck_rows():
     mock_client.batches.get = MagicMock(return_value=fake_batch)
 
     with patch.object(scheduled, "get_bot_instance", return_value=mock_bot), \
-         patch.object(scheduled, "get_database", return_value=mock_db), \
-         patch("bot.handlers.ai_handler.gemini_batch_client", mock_client):
+            patch.object(scheduled, "get_database", return_value=mock_db), \
+            patch("bot.handlers.ai_handler.gemini_batch_client", mock_client):
         asyncio.run(scheduled.poll_gemini_batches.coro())
 
     mock_db.trivia.clear_batch_job_clips.assert_called_once_with("batches/failed1")
@@ -129,17 +134,20 @@ def test_poll_gemini_batches_404_auto_clears_expired_job():
 
     mock_db = MagicMock()
     mock_db.trivia = MagicMock()
-    mock_db.trivia.get_pending_batch_clips = MagicMock(return_value=[
-        {"canonical_url": "https://www.twitch.tv/jonesyspacecat/clip/OldClip", "batch_job_id": "batches/expired404", "batch_status": "PROCESSING"}
-    ])
+    mock_db.trivia.get_pending_batch_clips = MagicMock(
+        return_value=[
+            {
+                "canonical_url": "https://www.twitch.tv/jonesyspacecat/clip/OldClip",
+                "batch_job_id": "batches/expired404",
+                "batch_status": "PROCESSING"}])
     mock_db.trivia.clear_batch_job_clips = MagicMock(return_value=998)
 
     mock_client = MagicMock()
     mock_client.batches.get = MagicMock(side_effect=RuntimeError("404 NOT_FOUND. Requested entity was not found."))
 
     with patch.object(scheduled, "get_bot_instance", return_value=mock_bot), \
-         patch.object(scheduled, "get_database", return_value=mock_db), \
-         patch("bot.handlers.ai_handler.gemini_batch_client", mock_client):
+            patch.object(scheduled, "get_database", return_value=mock_db), \
+            patch("bot.handlers.ai_handler.gemini_batch_client", mock_client):
         asyncio.run(scheduled.poll_gemini_batches.coro())
 
     mock_db.trivia.clear_batch_job_clips.assert_called_once_with("batches/expired404")
