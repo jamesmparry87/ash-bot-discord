@@ -17,6 +17,185 @@ from ..ai_handler import (
 )
 
 
+def _build_clip_decoy_inspiration(
+    current_db: Any,
+    selected_clips: List[Dict[str, Any]],
+    all_games: List[Dict[str, Any]],
+    include_played_games: bool = True,
+) -> str:
+    """
+    Build sneaky decoy guidance using Jonesy's real proven behaviour from OTHER clips
+    plus a curated list of real played games from the database.
+    """
+    selected_urls = {c.get('canonical_url') for c in selected_clips if c.get('canonical_url')}
+    sections: List[str] = []
+
+    # 1. Sample real Jonesy behaviour from OTHER completed clips for authentic decoys
+    try:
+        other_clips = current_db.trivia.get_random_clip_lore(
+            limit=12,
+            required_fields=['reaction', 'trigger']
+        ) or []
+        other_clips = [c for c in other_clips if c.get('canonical_url') not in selected_urls]
+        if other_clips:
+            sample = random.sample(other_clips, min(8, len(other_clips)))
+            habit_lines = []
+            for c in sample:
+                g_name = c.get('game_title') or 'a stream'
+                react = (c.get('reaction') or '').strip()
+                outcome = (c.get('clip_outcome') or '').strip()
+                trigger = (c.get('trigger') or '').strip()
+                snippet = f"- In {g_name}: {react}"
+                if outcome:
+                    snippet += f" (Outcome: {outcome})"
+                elif trigger:
+                    snippet += f" (Trigger: {trigger[:60]})"
+                habit_lines.append(snippet)
+
+            sections.append(
+                "SNEAKY DECOY RULE (CRITICAL):\n"
+                "All 3 decoys MUST sound authentically like something Jonesy would actually do or say. "
+                "Riff on her REAL proven habits, reactions, and chaotic moments from these OTHER clips "
+                "(adapted to fit the question's game/context) so all 4 options feel genuinely plausible. "
+                "Never use lazy, generic, or obviously out-of-character filler options.\n"
+                "JONESY'S PROVEN BEHAVIOUR FROM OTHER CLIPS (FOR DECOY INSPIRATION ONLY - DO NOT MAKE THESE THE QUESTION):\n"
+                + "\n".join(habit_lines)
+            )
+    except Exception as e:
+        print(f"⚠️ TRIVIA DIRECTOR: Could not load other clips for decoy inspiration: {e}")
+
+    # 2. Provide real played games so game-title decoys are always games Jonesy has actually played
+    if include_played_games and all_games:
+        target_games = {(c.get('game_title') or '').strip().lower() for c in selected_clips}
+        target_genres = set()
+        for g in all_games:
+            cname = (g.get('canonical_name') or '').strip()
+            if cname.lower() in target_games and g.get('genre'):
+                target_genres.add(str(g.get('genre')).strip().lower())
+
+        same_genre_names = []
+        other_names = []
+        for g in all_games:
+            cname = (g.get('canonical_name') or '').strip()
+            if not cname or cname.lower() in target_games:
+                continue
+            g_genre = str(g.get('genre') or '').strip().lower()
+            if target_genres and g_genre in target_genres:
+                same_genre_names.append(cname)
+            else:
+                other_names.append(cname)
+
+        random.shuffle(same_genre_names)
+        random.shuffle(other_names)
+        curated_games = (same_genre_names[:25] + other_names[:35])[:50]
+        if curated_games:
+            sections.append(
+                "PLAYED GAMES DECOY RULE (CRITICAL):\n"
+                "If the answer is a game title, ALL 3 decoys MUST be chosen verbatim from this list of games "
+                "Jonesy has ACTUALLY played (never invent a game she hasn't played):\n"
+                + ", ".join(curated_games)
+            )
+
+    return ("\n\n" + "\n\n".join(sections) + "\n") if sections else ""
+
+
+def _enforce_played_game_decoys(
+    q_data: Dict[str, Any],
+    all_games: List[Dict[str, Any]],
+    selected_category: Optional[str] = None,
+) -> None:
+    """
+    Post-generation safety net: if a multiple-choice question's answer is a game title,
+    ensure all 3 decoys are real games from Jonesy's played_games list (preferring same genre).
+    """
+    if not all_games or q_data.get("question_type") != "multiple_choice":
+        return
+
+    correct_ans = str(q_data.get("correct_answer") or "").strip()
+    if not correct_ans:
+        return
+
+    # Build lookup of played games by lowercase canonical name (and alternative names)
+    played_by_lower: Dict[str, Dict[str, Any]] = {}
+    canonical_list: List[Dict[str, Any]] = []
+    for g in all_games:
+        cname = str(g.get("canonical_name") or "").strip()
+        if not cname:
+            continue
+        canonical_list.append(g)
+        played_by_lower[cname.lower()] = g
+        alt_names = g.get("alternative_names") or []
+        if isinstance(alt_names, list):
+            for alt in alt_names:
+                alt_s = str(alt or "").strip()
+                if alt_s:
+                    played_by_lower.setdefault(alt_s.lower(), g)
+
+    q_text_lower = str(q_data.get("question_text") or "").lower()
+    is_game_title_question = (
+        selected_category == "Clip_Quote_Guess"
+        or correct_ans.lower() in played_by_lower
+        or "which game" in q_text_lower
+        or "what game" in q_text_lower
+    )
+    if not is_game_title_question:
+        return
+
+    correct_game = played_by_lower.get(correct_ans.lower())
+    correct_canonical_lower = (
+        str(correct_game.get("canonical_name") or "").strip().lower()
+        if correct_game else correct_ans.lower()
+    )
+    target_genre = str(correct_game.get("genre") or "").strip().lower() if correct_game else ""
+
+    used_lower = {correct_ans.lower(), correct_canonical_lower}
+    same_genre_pool = [
+        str(g["canonical_name"]).strip()
+        for g in canonical_list
+        if str(g["canonical_name"]).strip().lower() not in used_lower
+        and target_genre
+        and str(g.get("genre") or "").strip().lower() == target_genre
+    ]
+    general_pool = [
+        str(g["canonical_name"]).strip()
+        for g in canonical_list
+        if str(g["canonical_name"]).strip().lower() not in used_lower
+    ]
+    random.shuffle(same_genre_pool)
+    random.shuffle(general_pool)
+
+    def _pick_replacement() -> Optional[str]:
+        for pool in (same_genre_pool, general_pool):
+            while pool:
+                cand = pool.pop()
+                if cand.lower() not in used_lower:
+                    used_lower.add(cand.lower())
+                    return cand
+        return None
+
+    for key in ("decoy_1", "decoy_2", "decoy_3"):
+        decoy_val = str(q_data.get(key) or "").strip()
+        matched_game = played_by_lower.get(decoy_val.lower())
+        matched_canon_lower = (
+            str(matched_game.get("canonical_name") or "").strip().lower()
+            if matched_game else ""
+        )
+
+        if matched_game and matched_canon_lower not in used_lower:
+            # Valid played game; normalize to canonical name and reserve it
+            canonical_decoy = str(matched_game["canonical_name"]).strip()
+            q_data[key] = canonical_decoy
+            used_lower.add(matched_canon_lower)
+        else:
+            replacement = _pick_replacement()
+            if replacement:
+                print(
+                    f"🎮 TRIVIA DIRECTOR: Replaced unplayed/duplicate game decoy "
+                    f"'{decoy_val}' with played game '{replacement}'"
+                )
+                q_data[key] = replacement
+
+
 async def generate_ai_trivia_question(context: str = "trivia",
                                       avoid_questions: Optional[List[str]] = None,
                                       avoid_game_ids: Optional[List[int]] = None,
@@ -313,11 +492,13 @@ async def generate_ai_trivia_question(context: str = "trivia",
                 for idx, c in enumerate(selected_clips):
                     clip_data_str += f"\\nCLIP {idx+1}:\\nURL: {c.get('canonical_url', 'Unknown')}\\nGame: {c.get('game_title', 'Unknown')}\\nCharacters Involved: {c.get('characters_involved', 'None')}\\nContext (Lore): {c.get('lore_summary', 'None')}\\nTrigger: {c.get('trigger', 'Unknown')}\\nOutcome: {c.get('clip_outcome', 'Unknown')}\\nQuote spoken right before outcome: \\\"{c.get('notable_quote', '')}\\\"\\nSubmitted By: {c.get('submitted_by_discord_id', 'Unknown')}\\n"
 
+                decoy_guidance = _build_clip_decoy_inspiration(current_db, selected_clips, all_games)
+
                 category_prompt = f"""Write 5 diverse trivia questions for fans of Captain Jonesy's gaming channel.
 Jonesy uses she/her pronouns.
 
 REAL CLIP DATA:{clip_data_str}
-
+{decoy_guidance}
 Create 5 "Famous Last Words" style questions based on these clips.
 Example: "While fighting the final boss in Elden Ring, Jonesy confidently told chat 'I have this in the bag'. What happened next?"
 The question text MUST include the specific Game Title and Context (Lore) so the audience can reasonably guess.
@@ -367,11 +548,13 @@ Each object in the JSON array MUST follow this exact format:
                 for idx, c in enumerate(selected_clips):
                     clip_data_str += f"\\nCLIP {idx+1}:\\nURL: {c.get('canonical_url', 'Unknown')}\\nGame: {c.get('game_title', 'Unknown')}\\nCharacters Involved: {c.get('characters_involved', 'None')}\\nEmotion Displayed: {c.get('emotion_category', 'Unknown')}\\nTrigger: {c.get('trigger', 'Unknown')}\\nReaction: {c.get('reaction', 'Unknown')}\\nContext: {c.get('lore_summary', 'None')}\\nSubmitted By: {c.get('submitted_by_discord_id', 'Unknown')}\\n"
 
+                decoy_guidance = _build_clip_decoy_inspiration(current_db, selected_clips, all_games)
+
                 category_prompt = f"""Write 5 diverse trivia questions for fans of Captain Jonesy's gaming channel.
 Jonesy uses she/her pronouns.
 
 REAL CLIP DATA:{clip_data_str}
-
+{decoy_guidance}
 Create 5 "Vibe Check" questions about Jonesy's specific physical or verbal reactions to scary or surprising moments.
 Example: "When the Xenomorph suddenly dropped from the ceiling in Alien Isolation, what was Jonesy's immediate reaction?"
 The question text MUST describe the Game Title and the exact situation (Trigger) so the audience can reasonably guess. The correct answer should be a description of her reaction (e.g., "She screamed and threw her headset" or "She paused the game and walked away"), rather than just a single emotion word.
@@ -420,11 +603,13 @@ Each object in the JSON array MUST follow this exact format:
                 for idx, c in enumerate(selected_clips):
                     clip_data_str += f"\\nCLIP {idx+1}:\\nURL: {c.get('canonical_url', 'Unknown')}\\nGame: {c.get('game_title', 'Unknown')}\\nCharacters Involved: {c.get('characters_involved', 'None')}\\nContext (Lore): {c.get('lore_summary', 'None')}\\nEvent (Cause): {c.get('trigger', 'Unknown')}\\nJonesy's Reaction (Effect): {c.get('reaction', 'Unknown')}\\nSubmitted By: {c.get('submitted_by_discord_id', 'Unknown')}\\n"
 
+                decoy_guidance = _build_clip_decoy_inspiration(current_db, selected_clips, all_games)
+
                 category_prompt = f"""Write 5 diverse trivia questions for fans of Captain Jonesy's gaming channel.
 Jonesy uses she/her pronouns.
 
 REAL CLIP DATA:{clip_data_str}
-
+{decoy_guidance}
 Create 5 "Cause and Effect" questions. Example: "What caused Jonesy to drop her controller during her Phasmophobia stream?"
 Use the provided Characters Involved and Context to create rich, specific questions.
 Autonomously determine difficulty: For obscure details, provide 3 decoys and set question_type to 'multiple_choice'. For easier facts, set question_type to 'single_answer'.
@@ -470,15 +655,17 @@ Each object in the JSON array MUST follow this exact format:
                 for idx, c in enumerate(selected_clips):
                     clip_data_str += f"\\nCLIP {idx+1}:\\nURL: {c.get('canonical_url', 'Unknown')}\\nGame Title (THIS MUST BE THE CORRECT ANSWER): {c.get('game_title', 'Unknown')}\\nCharacters Involved: {c.get('characters_involved', 'None')}\\nContext (Lore): {c.get('lore_summary', 'None')}\\nNotable Quote: \\\"{c.get('notable_quote', '')}\\\"\\nSubmitted By: {c.get('submitted_by_discord_id', 'Unknown')}\\n"
 
+                decoy_guidance = _build_clip_decoy_inspiration(current_db, selected_clips, all_games)
+
                 category_prompt = f"""Write 5 diverse trivia questions for fans of Captain Jonesy's gaming channel.
 Jonesy uses she/her pronouns.
 
 REAL CLIP DATA:{clip_data_str}
-
+{decoy_guidance}
 Create 5 "Quote Guess" questions. Example: "Which game caused Jonesy to say X when facing an arachnid enemy?"
 The correct answer MUST ALWAYS be the 'Game Title' associated with the clip.
 Use the provided Characters Involved, Context, and Notable Quote to create rich, specific questions.
-Autonomously determine difficulty: For obscure details, provide 3 decoys (which should be names of other games) and set question_type to 'multiple_choice'. For easier facts, set question_type to 'single_answer'.
+Autonomously determine difficulty: For obscure details, provide 3 decoys (ALL 3 MUST be real games from the PLAYED GAMES list above) and set question_type to 'multiple_choice'. For easier facts, set question_type to 'single_answer'.
 Additionally, for each question, include the "clip_url" from the clip it was based on, and write a custom Ash "commentary" string to be displayed alongside the answer.
 IMPORTANT: Ash uses he/him pronouns. You MUST credit the discord user who submitted the clip in your commentary using their Discord ID. (e.g. "I can confirm Jonesy was in a state of alarm. I have prepared this visual evidence for review, courtesy of Archival Agent <@123456789>.")
 Return strictly as a raw JSON array containing exactly 5 generated questions.
@@ -522,11 +709,13 @@ Each object in the JSON array MUST follow this exact format:
                 for idx, c in enumerate(selected_clips):
                     clip_data_str += f"\\nCLIP {idx+1}:\\nURL: {c.get('canonical_url', 'Unknown')}\\nGame: {c.get('game_title', 'Unknown')}\\nContext (Lore): {c.get('lore_summary', 'None')}\\nEvent (Trigger): {c.get('trigger', 'Unknown')}\\nOutcome/Reaction (THIS IS THE CORRECT ANSWER): {c.get('clip_outcome', 'Unknown')} - {c.get('reaction', 'Unknown')}\\nSubmitted By: {c.get('submitted_by_discord_id', 'Unknown')}\\n"
 
+                decoy_guidance = _build_clip_decoy_inspiration(current_db, selected_clips, all_games)
+
                 category_prompt = f"""Write 5 diverse trivia questions for fans of Captain Jonesy's gaming channel.
 Jonesy uses she/her pronouns.
 
 REAL CLIP DATA:{clip_data_str}
-
+{decoy_guidance}
 Create 5 "What happened next?" questions.
 Example: "In Lethal Company, Jonesy confidently told the team 'I'll check the basement' and walked into the darkness. What happened next?"
 The question text MUST act as a narrator, setting the scene using the Game Title, Context, and Trigger. It must end with "What happened next?" (or a similar phrasing).
@@ -900,6 +1089,9 @@ Each object in the JSON array MUST follow this exact format:
                     if not all(key in q_data for key in ["decoy_1", "decoy_2", "decoy_3"]):
                         print(f"⚠️ TRIVIA DIRECTOR: Discarding multiple_choice question missing decoys")
                         continue
+
+                    # Enforce that game-title decoys are always real games Jonesy has played
+                    _enforce_played_game_decoys(q_data, all_games, selected_category)
 
                     # Compile options
                     opts = [
