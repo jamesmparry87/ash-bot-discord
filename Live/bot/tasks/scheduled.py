@@ -1685,10 +1685,10 @@ async def poll_gemini_batches():
                 output_file_name = getattr(dest, "file_name", None) if dest else None
                 output_uri = getattr(batch, "output_uri", None)
 
-                if output_file_name:
+                if isinstance(output_file_name, str) and output_file_name:
                     raw_bytes = await asyncio.to_thread(gemini_batch_client.files.download, file=output_file_name)
                     output_data = raw_bytes.decode("utf-8") if isinstance(raw_bytes, (bytes, bytearray)) else str(raw_bytes)
-                elif output_uri:
+                elif isinstance(output_uri, str) and output_uri:
                     req = urllib.request.Request(output_uri)
                     with urllib.request.urlopen(req) as response:
                         output_data = response.read().decode('utf-8')
