@@ -1674,7 +1674,11 @@ async def poll_gemini_batches():
             raw_state = getattr(batch, "state", None)
             state_name = getattr(raw_state, "name", str(raw_state or "")).upper()
 
-            if state_name in ("SUCCEEDED", "JOB_STATE_SUCCEEDED", "PARTIALLY_SUCCEEDED", "JOB_STATE_PARTIALLY_SUCCEEDED"):
+            if state_name in (
+                "SUCCEEDED",
+                "JOB_STATE_SUCCEEDED",
+                "PARTIALLY_SUCCEEDED",
+                    "JOB_STATE_PARTIALLY_SUCCEEDED"):
                 print(f"🎬 Batch {job_id} completed ({state_name})! Processing output...")
                 # Download output via modern google-genai SDK (batch.dest.file_name), with legacy fallback
                 import json
@@ -1687,7 +1691,8 @@ async def poll_gemini_batches():
 
                 if isinstance(output_file_name, str) and output_file_name:
                     raw_bytes = await asyncio.to_thread(gemini_batch_client.files.download, file=output_file_name)
-                    output_data = raw_bytes.decode("utf-8") if isinstance(raw_bytes, (bytes, bytearray)) else str(raw_bytes)
+                    output_data = raw_bytes.decode("utf-8") if isinstance(raw_bytes,
+                                                                          (bytes, bytearray)) else str(raw_bytes)
                 elif isinstance(output_uri, str) and output_uri:
                     req = urllib.request.Request(output_uri)
                     with urllib.request.urlopen(req) as response:
