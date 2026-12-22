@@ -5,7 +5,6 @@ Tests for Gemini Batch API clip polling:
 - 404 NOT_FOUND automatic recovery
 """
 
-from bot.tasks import scheduled
 import asyncio
 import json
 import os
@@ -16,6 +15,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 LIVE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if LIVE_DIR not in sys.path:
     sys.path.insert(0, LIVE_DIR)
+
+# autopep8: off
+from bot.tasks import scheduled  # noqa: E402
+# autopep8: on
 
 
 def _make_mock_bot_and_channel():
@@ -151,3 +154,53 @@ def test_poll_gemini_batches_404_auto_clears_expired_job():
         asyncio.run(scheduled.poll_gemini_batches.coro())
 
     mock_db.trivia.clear_batch_job_clips.assert_called_once_with("batches/expired404")
+
+
+def test_process_clips_live_uses_live_client_and_adds_checkmark():
+    """!process_clips_live processes unprocessed clips with is_batch=False and swaps 👀 -> ✅."""
+    import discord
+    from bot.commands import clips as clips_mod
+    from bot.config import JAM_USER_ID
+
+    mock_bot = MagicMock()
+    mock_bot.user = MagicMock()
+
+    clip_msg = MagicMock()
+    clip_msg.id = 555123
+    clip_msg.author = MagicMock(bot=False)
+    clip_msg.content = "Check out this clip https://clips.twitch.tv/FunnyMoment123"
+    clip_msg.add_reaction = AsyncMock()
+    clip_msg.remove_reaction = AsyncMock()
+
+    async def _fake_history(limit=2000):
+        yield clip_msg
+
+    mock_channel = MagicMock(spec=discord.TextChannel)
+    mock_channel.history = _fake_history
+    mock_bot.get_channel = MagicMock(return_value=mock_channel)
+
+    status_msg = MagicMock()
+    status_msg.edit = AsyncMock()
+
+    ctx = MagicMock()
+    ctx.author = MagicMock(id=JAM_USER_ID)
+    ctx.send = AsyncMock(return_value=status_msg)
+
+    mock_db = MagicMock()
+    mock_db.trivia = MagicMock()
+    mock_db.trivia.clip_lore_exists = MagicMock(return_value=False)
+    mock_db.trivia.is_clip_completed = MagicMock(return_value=True)
+
+    with patch.object(clips_mod, "get_database", return_value=mock_db):
+        cog = clips_mod.ClipTriviaCog(mock_bot)
+        cog.parser.process_clip = AsyncMock(return_value=True)
+        asyncio.run(cog.process_clips_live.callback(cog, ctx, 25))
+
+    cog.parser.process_clip.assert_awaited_once_with(
+        "https://clips.twitch.tv/FunnyMoment123",
+        clip_msg,
+        is_batch=False,
+    )
+    clip_msg.add_reaction.assert_awaited_once_with("✅")
+    clip_msg.remove_reaction.assert_any_await("👀", mock_bot.user)
+    status_msg.edit.assert_awaited()

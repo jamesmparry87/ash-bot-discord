@@ -79,7 +79,7 @@ class ClipParsingService:
             logger.error(f"yt-dlp download failed for {url}: {e}")
             return None
 
-    async def process_clip(self, url: str, message: discord.Message) -> bool:
+    async def process_clip(self, url: str, message: discord.Message, is_batch: bool = True) -> bool:
         """Download, analyze, and save clip lore. Returns True on success."""
         canonical_url = canonicalize_clip_url(url)
 
@@ -109,7 +109,7 @@ class ClipParsingService:
                 prompt += f"\n\nCRITICAL INSTRUCTION FOR 'game_title': Whenever possible, match the game to one of our known played games: [{game_list_str}]. For example, if it looks like Hitman 2, use 'Hitman: World of Assassination' if that is in the list. Only use a new name if it definitely does not match any game in this list."
 
             # 2. Upload and analyze via ai_handler (handles polling and deletion)
-            response_text, status = await upload_and_analyze_media(local_filename, prompt)
+            response_text, status = await upload_and_analyze_media(local_filename, prompt, is_batch=is_batch)
 
             if not response_text or status != "success":
                 raise RuntimeError(f"Gemini analysis failed: {status}")
@@ -500,6 +500,117 @@ class ClipTriviaCog(commands.Cog):
             return
 
         await self.process_backlog_batch(search_limit=2000, max_process=limit, ctx=ctx, dryrun=True)
+
+    @commands.command(name="process_clips_live")
+    async def process_clips_live(self, ctx, limit: int = 25):
+        """[Admin] Actively processes unprocessed clips using the main live Gemini API client (promo credit)."""
+        if ctx.author.id not in [JAM_USER_ID, JONESY_USER_ID]:
+            await ctx.send("❌ Unauthorized.")
+            return
+
+        if limit < 1 or limit > 100:
+            await ctx.send("❌ Please choose a limit between **1** and **100** clips per run (e.g. `!process_clips_live 25`).")
+            return
+
+        channel = self.bot.get_channel(self.target_channel_id)
+        if not channel or not isinstance(channel, discord.TextChannel):
+            await ctx.send("❌ Could not find clips channel.")
+            return
+
+        db = get_database()
+        import time as _time
+
+        start_time = _time.monotonic()
+        status_msg = await ctx.send(
+            f"🎬 **Live Clip Processing Started**\n"
+            f"Scanning <#{self.target_channel_id}> for up to **{limit}** unprocessed clip(s) using the main Gemini Live API..."
+        )
+
+        clips_to_process = []
+        total_unprocessed = 0
+
+        async for message in channel.history(limit=2000):
+            if message.author.bot:
+                continue
+            match = self.url_pattern.search(message.content)
+            if not match:
+                continue
+
+            clip_url = match.group(0)
+            canonical_url = canonicalize_clip_url(clip_url)
+            if not db.trivia.clip_lore_exists(canonical_url):
+                total_unprocessed += 1
+                if len(clips_to_process) < limit:
+                    clips_to_process.append((message, clip_url, canonical_url))
+
+        if not clips_to_process:
+            await status_msg.edit(content="✅ **No unprocessed clips found** in the last 2,000 messages!")
+            return
+
+        completed = 0
+        unprocessable = 0
+        failed = 0
+
+        for idx, (msg, clip_url, canonical_url) in enumerate(clips_to_process, start=1):
+            try:
+                ok = await self.parser.process_clip(clip_url, msg, is_batch=False)
+                if ok and db.trivia.is_clip_completed(canonical_url):
+                    completed += 1
+                    try:
+                        await msg.add_reaction("✅")
+                        if self.bot.user:
+                            await msg.remove_reaction("👀", self.bot.user)
+                            await msg.remove_reaction("❌", self.bot.user)
+                    except Exception:
+                        pass
+                elif ok:
+                    unprocessable += 1
+                    try:
+                        await msg.add_reaction("❌")
+                        if self.bot.user:
+                            await msg.remove_reaction("👀", self.bot.user)
+                    except Exception:
+                        pass
+                else:
+                    failed += 1
+            except Exception as clip_err:
+                logger.error(f"Live clip processing error for {clip_url}: {clip_err}")
+                failed += 1
+
+            # Update progress every 5 clips
+            if idx % 5 == 0 and idx < len(clips_to_process):
+                elapsed = int(_time.monotonic() - start_time)
+                try:
+                    await status_msg.edit(
+                        content=(
+                            f"🎬 **Live Clip Processing In Progress...** ({idx}/{len(clips_to_process)})\n"
+                            f"• ✅ Completed: **{completed}** | ⚠️ Unprocessable: **{unprocessable}** | ❌ Failed: **{failed}**\n"
+                            f"• Elapsed: **{elapsed}s**"
+                        )
+                    )
+                except Exception:
+                    pass
+
+            # Brief pause so Ash stays responsive to live Discord chat
+            if idx < len(clips_to_process):
+                await asyncio.sleep(1.5)
+
+        elapsed_total = _time.monotonic() - start_time
+        mins, secs = divmod(int(elapsed_total), 60)
+        avg_sec = elapsed_total / max(1, len(clips_to_process))
+        remaining = max(0, total_unprocessed - len(clips_to_process))
+
+        await status_msg.edit(
+            content=(
+                f"✅ **Live Clip Processing Complete**\n\n"
+                f"• **Processed:** {len(clips_to_process)} clip(s) in **{mins}m {secs}s** (~{avg_sec:.1f}s/clip)\n"
+                f"• ✅ **Completed:** {completed}\n"
+                f"• ⚠️ **Unprocessable (dud):** {unprocessable}\n"
+                f"• ❌ **Failed:** {failed}\n"
+                f"• 📊 **Remaining unprocessed (in last 2,000 msgs):** {remaining}\n\n"
+                f"*Token usage has been logged and will appear in tomorrow's 08:00 Daily System Report.*"
+            )
+        )
 
     @commands.command(name="reset_clips")
     async def reset_clips(self, ctx):

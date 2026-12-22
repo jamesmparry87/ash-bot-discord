@@ -1063,9 +1063,20 @@ class DatabaseManager:
         """Delegate to trivia module - get trivia question statistics"""
         return self.trivia.get_trivia_question_statistics()
 
-    def check_question_duplicate(self, question_text, similarity_threshold=0.8):
+    def check_question_duplicate(
+        self,
+        question_text,
+        similarity_threshold=0.8,
+        check_retired=True,
+        question_answer=None,
+    ):
         """Delegate to trivia module - check question duplicate"""
-        return self.trivia.check_question_duplicate(question_text, similarity_threshold)
+        return self.trivia.check_question_duplicate(
+            question_text,
+            similarity_threshold=similarity_threshold,
+            check_retired=check_retired,
+            question_answer=question_answer,
+        )
 
     def safe_add_trivia_question(self, **kwargs):
         """Delegate to trivia module - safe add trivia question"""

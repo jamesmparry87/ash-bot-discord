@@ -289,12 +289,22 @@ async def upload_and_analyze_media(file_path: str, prompt: str, is_batch: bool =
             client.files.upload, **upload_kwargs
         )
 
+        # Wait briefly if video file is still in PROCESSING state on Gemini Files API
+        for _ in range(15):
+            state_obj = getattr(uploaded_file, "state", None)
+            state_name = getattr(state_obj, "name", str(state_obj or "")).upper()
+            if "PROCESSING" not in state_name:
+                break
+            await asyncio.sleep(2)
+            uploaded_file = await asyncio.to_thread(client.files.get, name=uploaded_file.name)
+
         config = types.GenerateContentConfig(
             response_mime_type="application/json"
         )
 
         last_error = None
         response = None
+        used_model = None
         for model_name in GEMINI_MODEL_CASCADE:
             try:
                 response = await asyncio.to_thread(
@@ -303,6 +313,7 @@ async def upload_and_analyze_media(file_path: str, prompt: str, is_batch: bool =
                     contents=[uploaded_file, prompt],
                     config=config
                 )
+                used_model = model_name
                 break
             except Exception as model_err:
                 last_error = model_err
@@ -313,6 +324,18 @@ async def upload_and_analyze_media(file_path: str, prompt: str, is_batch: bool =
 
         if not response:
             raise Exception(f"All models in cascade failed. Last error: {last_error}")
+
+        # Log token usage so live video processing cost appears in the daily report
+        try:
+            usage = getattr(response, "usage_metadata", None)
+            if usage and used_model:
+                p_tok = getattr(usage, "prompt_token_count", 0) or 0
+                c_tok = getattr(usage, "candidates_token_count", 0) or 0
+                if (p_tok > 0 or c_tok > 0) and db:
+                    label = f"{used_model} (Batch)" if (is_batch and gemini_batch_client) else used_model
+                    db.log_token_usage(label, p_tok, c_tok)
+        except Exception as tok_err:
+            print(f"⚠️ Failed to log media analysis token usage: {tok_err}")
 
         return response.text, "success"
     except Exception as e:

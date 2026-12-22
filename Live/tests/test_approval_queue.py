@@ -3,10 +3,6 @@ Tests for the approval queue, priority preemption, timeout recovery,
 one-at-a-time delivery, and duplicate auto-skip behavior.
 """
 
-from bot.handlers.conversations import announcements as ann
-from bot.handlers.conversations import trivia_approval as ta
-from bot.handlers.conversations import core as conv_core
-from bot.config import JAM_USER_ID
 import asyncio
 import os
 import sys
@@ -20,6 +16,13 @@ import pytest
 LIVE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if LIVE_DIR not in sys.path:
     sys.path.insert(0, LIVE_DIR)
+
+# autopep8: off
+from bot.config import JAM_USER_ID  # noqa: E402
+from bot.handlers.conversations import announcements as ann  # noqa: E402
+from bot.handlers.conversations import core as conv_core  # noqa: E402
+from bot.handlers.conversations import trivia_approval as ta  # noqa: E402
+# autopep8: on
 
 
 def _reset_approval_state():
@@ -274,3 +277,21 @@ def test_duplicate_and_already_processed_questions_are_auto_skipped():
         sent = asyncio.run(ta.process_next_approval())
         assert sent is True
         assert conv_core.jam_approval_conversations[JAM_USER_ID]["data"]["question_data"]["id"] == 31
+
+
+def test_database_manager_forwards_question_answer_to_duplicate_check():
+    """DatabaseManager.check_question_duplicate must forward question_answer and check_retired."""
+    from bot.database.core import DatabaseManager
+
+    mgr = object.__new__(DatabaseManager)
+    mgr._trivia = MagicMock()
+    mgr._trivia.check_question_duplicate = MagicMock(return_value=None)
+
+    mgr.check_question_duplicate("Test question?", similarity_threshold=0.8, question_answer="Elden Ring")
+
+    mgr._trivia.check_question_duplicate.assert_called_once_with(
+        "Test question?",
+        similarity_threshold=0.8,
+        check_retired=True,
+        question_answer="Elden Ring",
+    )
