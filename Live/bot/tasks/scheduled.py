@@ -1807,7 +1807,8 @@ async def poll_gemini_batches():
                             db_failed_clips.append(canonical_url)
                             continue
 
-                        # Retroactive React & Tracking (only after confirmed DB save, and only on recent clips <24h to avoid notification spam)
+                        # Retroactive React & Tracking (only after confirmed DB save, and only on
+                        # recent clips <24h to avoid notification spam)
                         if channel:
                             try:
                                 from ..commands.clips import _is_recent_message
@@ -1872,7 +1873,8 @@ async def poll_gemini_batches():
                     except Exception as del_err:
                         print(f"Failed to delete batch job from API: {del_err}")
                 else:
-                    print(f"⚠️ Skipping batch deletion for {job_id} because {len(db_failed_clips)} clip(s) failed to save to DB")
+                    print(
+                        f"⚠️ Skipping batch deletion for {job_id} because {len(db_failed_clips)} clip(s) failed to save to DB")
 
             elif state_name in ("FAILED", "JOB_STATE_FAILED", "CANCELLED", "JOB_STATE_CANCELLED", "EXPIRED", "JOB_STATE_EXPIRED"):
                 print(f"❌ Batch {job_id} ended with state {state_name}! Clearing stuck placeholder rows...")

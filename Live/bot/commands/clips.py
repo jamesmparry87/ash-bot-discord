@@ -1,3 +1,8 @@
+import discord
+from ..handlers.ai_handler import upload_and_analyze_media
+from ..database import get_database
+from ..config import JAM_USER_ID, JONESY_USER_ID
+from discord.ext import commands
 import asyncio
 import json
 import logging
@@ -18,12 +23,6 @@ def _is_recent_message(msg: Any, max_age_hours: int = 24) -> bool:
         created_at = created_at.replace(tzinfo=timezone.utc)
     return datetime.now(timezone.utc) - created_at <= timedelta(hours=max_age_hours)
 
-import discord
-from discord.ext import commands
-
-from ..config import JAM_USER_ID, JONESY_USER_ID
-from ..database import get_database
-from ..handlers.ai_handler import upload_and_analyze_media
 
 logger = logging.getLogger(__name__)
 
@@ -282,7 +281,8 @@ class ClipTriviaCog(commands.Cog):
                     if len(clips_to_queue) < max_process:
                         clips_to_queue.append((message, clip_url, canonical_url))
                 else:
-                    # Clip already processed in DB - ensure recent clips have the ✅ reaction (skip old backlog to avoid notification spam)
+                    # Clip already processed in DB - ensure recent clips have the ✅ reaction
+                    # (skip old backlog to avoid notification spam)
                     if db.trivia.is_clip_completed(canonical_url) and _is_recent_message(message):
                         has_tick = any(str(r.emoji) == "✅" for r in message.reactions)
                         if not has_tick:

@@ -257,9 +257,12 @@ def test_poll_gemini_batches_does_not_react_or_delete_when_db_save_fails():
 
     mock_db = MagicMock()
     mock_db.trivia = MagicMock()
-    mock_db.trivia.get_pending_batch_clips = MagicMock(return_value=[
-        {"canonical_url": "https://www.twitch.tv/jonesyspacecat/clip/FailSave1", "batch_job_id": "batches/jobfaildb", "batch_status": "PROCESSING"}
-    ])
+    mock_db.trivia.get_pending_batch_clips = MagicMock(
+        return_value=[
+            {
+                "canonical_url": "https://www.twitch.tv/jonesyspacecat/clip/FailSave1",
+                "batch_job_id": "batches/jobfaildb",
+                "batch_status": "PROCESSING"}])
     mock_db.trivia.update_clip_lore_from_batch = MagicMock(return_value=False)
     mock_db.trivia.clear_batch_job_clips = MagicMock(return_value=0)
     mock_db.log_token_usage = MagicMock()
@@ -292,8 +295,8 @@ def test_poll_gemini_batches_does_not_react_or_delete_when_db_save_fails():
     mock_client.batches.delete = MagicMock()
 
     with patch.object(scheduled, "get_bot_instance", return_value=mock_bot), \
-         patch.object(scheduled, "get_database", return_value=mock_db), \
-         patch("bot.handlers.ai_handler.gemini_batch_client", mock_client):
+            patch.object(scheduled, "get_database", return_value=mock_db), \
+            patch("bot.handlers.ai_handler.gemini_batch_client", mock_client):
         asyncio.run(scheduled.poll_gemini_batches.coro())
 
     mock_msg.add_reaction.assert_not_awaited()
