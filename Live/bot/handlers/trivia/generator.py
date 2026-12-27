@@ -58,9 +58,8 @@ def _build_clip_decoy_inspiration(
                 "Riff on her REAL proven habits, reactions, and chaotic moments from these OTHER clips "
                 "(adapted to fit the question's game/context) so all 4 options feel genuinely plausible. "
                 "Never use lazy, generic, or obviously out-of-character filler options.\n"
-                "JONESY'S PROVEN BEHAVIOUR FROM OTHER CLIPS (FOR DECOY INSPIRATION ONLY - DO NOT MAKE THESE THE QUESTION):\n"
-                + "\n".join(habit_lines)
-            )
+                "JONESY'S PROVEN BEHAVIOUR FROM OTHER CLIPS (FOR DECOY INSPIRATION ONLY - DO NOT MAKE THESE THE QUESTION):\n" +
+                "\n".join(habit_lines))
     except Exception as e:
         print(f"⚠️ TRIVIA DIRECTOR: Could not load other clips for decoy inspiration: {e}")
 
@@ -92,8 +91,8 @@ def _build_clip_decoy_inspiration(
             sections.append(
                 "PLAYED GAMES DECOY RULE (CRITICAL):\n"
                 "If the answer is a game title, ALL 3 decoys MUST be chosen verbatim from this list of games "
-                "Jonesy has ACTUALLY played (never invent a game she hasn't played):\n"
-                + ", ".join(curated_games)
+                "Jonesy has ACTUALLY played (never invent a game she hasn't played):\n" +
+                ", ".join(curated_games)
             )
 
     return ("\n\n" + "\n\n".join(sections) + "\n") if sections else ""
@@ -133,10 +132,10 @@ def _enforce_played_game_decoys(
 
     q_text_lower = str(q_data.get("question_text") or "").lower()
     is_game_title_question = (
-        selected_category == "Clip_Quote_Guess"
-        or correct_ans.lower() in played_by_lower
-        or "which game" in q_text_lower
-        or "what game" in q_text_lower
+        selected_category == "Clip_Quote_Guess" or
+        correct_ans.lower() in played_by_lower or
+        "which game" in q_text_lower or
+        "what game" in q_text_lower
     )
     if not is_game_title_question:
         return
@@ -152,9 +151,9 @@ def _enforce_played_game_decoys(
     same_genre_pool = [
         str(g["canonical_name"]).strip()
         for g in canonical_list
-        if str(g["canonical_name"]).strip().lower() not in used_lower
-        and target_genre
-        and str(g.get("genre") or "").strip().lower() == target_genre
+        if str(g["canonical_name"]).strip().lower() not in used_lower and
+        target_genre and
+        str(g.get("genre") or "").strip().lower() == target_genre
     ]
     general_pool = [
         str(g["canonical_name"]).strip()
