@@ -114,12 +114,14 @@ def _enforce_played_game_decoys(
     if not correct_ans:
         return
 
+    _INVALID_PLACEHOLDER_ANSWERS = {"unknown", "unknown game", "none", "n/a", ""}
+
     # Build lookup of played games by lowercase canonical name (and alternative names)
     played_by_lower: Dict[str, Dict[str, Any]] = {}
     canonical_list: List[Dict[str, Any]] = []
     for g in all_games:
         cname = str(g.get("canonical_name") or "").strip()
-        if not cname:
+        if not cname or cname.lower() in _INVALID_PLACEHOLDER_ANSWERS:
             continue
         canonical_list.append(g)
         played_by_lower[cname.lower()] = g
@@ -641,7 +643,11 @@ Each object in the JSON array MUST follow this exact format:
                         'game_title',
                         'canonical_url',
                         'lore_summary'])
-                clips = [c for c in clips if c.get('canonical_url') not in avoid_clips]
+                clips = [
+                    c for c in clips
+                    if c.get('canonical_url') not in avoid_clips
+                    and str(c.get('game_title') or '').strip().lower() not in ('', 'unknown', 'unknown game', 'none', 'n/a')
+                ]
                 if not clips:
                     print("⚠️ TRIVIA DIRECTOR: Not enough clips for Clip_Quote_Guess")
                     continue
@@ -1076,11 +1082,16 @@ Each object in the JSON array MUST follow this exact format:
                         raw_questions = []
 
             # Validate and filter generated questions
+            _bad_answers = {"", "unknown", "unknown game", "none", "n/a"}
             valid_questions = []
             for q_data in raw_questions:
                 if not q_data or not all(
                     key in q_data for key in ["question_text", "question_type", "correct_answer"]
                 ):
+                    continue
+
+                if str(q_data.get("correct_answer") or "").strip().lower() in _bad_answers:
+                    print("⚠️ TRIVIA DIRECTOR: Discarding question with placeholder/Unknown correct_answer")
                     continue
 
                 # Check for multiple_choice required fields
@@ -1091,6 +1102,11 @@ Each object in the JSON array MUST follow this exact format:
 
                     # Enforce that game-title decoys are always real games Jonesy has played
                     _enforce_played_game_decoys(q_data, all_games, selected_category)
+
+                    # Reject if any decoy is still a placeholder like "Unknown" or "None"
+                    if any(str(q_data.get(k) or "").strip().lower() in _bad_answers for k in ("decoy_1", "decoy_2", "decoy_3")):
+                        print("⚠️ TRIVIA DIRECTOR: Discarding multiple_choice question with Unknown/placeholder decoy")
+                        continue
 
                     # Compile options
                     opts = [
