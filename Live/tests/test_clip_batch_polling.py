@@ -204,3 +204,48 @@ def test_process_clips_live_uses_live_client_and_adds_checkmark():
     clip_msg.add_reaction.assert_awaited_once_with("✅")
     clip_msg.remove_reaction.assert_any_await("👀", mock_bot.user)
     status_msg.edit.assert_awaited()
+
+
+def test_cleanup_gemini_files_skips_batch_files_when_batch_active():
+    """cleanup_gemini_files must NOT delete Batch API files while a batch job is pending/processing."""
+    mock_db = MagicMock()
+    mock_db.trivia = MagicMock()
+    mock_db.trivia.has_pending_batch = MagicMock(return_value=True)
+
+    mock_batch_client = MagicMock()
+    mock_batch_client.files.list = MagicMock(return_value=[SimpleNamespace(name="files/batch-video-1")])
+    mock_batch_client.files.delete = MagicMock()
+
+    mock_live_client = MagicMock()
+    mock_live_client.files.list = MagicMock(return_value=[SimpleNamespace(name="files/live-temp-1")])
+    mock_live_client.files.delete = MagicMock()
+
+    with patch.object(scheduled, "get_database", return_value=mock_db), \
+         patch.object(scheduled, "get_bot_instance", return_value=None), \
+         patch("bot.handlers.ai_handler.gemini_batch_client", mock_batch_client), \
+         patch("bot.handlers.ai_handler.gemini_live_client", mock_live_client):
+        asyncio.run(scheduled.cleanup_gemini_files.coro())
+
+    mock_batch_client.files.delete.assert_not_called()
+    mock_live_client.files.delete.assert_called_once_with(name="files/live-temp-1")
+
+
+def test_process_backlog_batch_skips_overlapping_run():
+    """process_backlog_batch returns immediately if another upload pass is already in progress."""
+    import discord
+    from bot.commands import clips as clips_mod
+
+    mock_bot = MagicMock()
+    mock_channel = MagicMock(spec=discord.TextChannel)
+    mock_bot.get_channel = MagicMock(return_value=mock_channel)
+
+    mock_db = MagicMock()
+    mock_db.trivia = MagicMock()
+    mock_db.trivia.has_pending_batch = MagicMock(return_value=False)
+
+    with patch.object(clips_mod, "get_database", return_value=mock_db):
+        cog = clips_mod.ClipTriviaCog(mock_bot)
+        cog._batch_in_progress = True
+        found, queued = asyncio.run(cog.process_backlog_batch(search_limit=10, max_process=5, ctx=None))
+
+    assert (found, queued) == (0, 0)

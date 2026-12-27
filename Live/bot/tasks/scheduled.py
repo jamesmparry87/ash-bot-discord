@@ -1894,8 +1894,28 @@ async def cleanup_gemini_files():
     """Wipe old Gemini API files to prevent storage quota exhaustion (20 GB limit)"""
     from ..handlers.ai_handler import gemini_batch_client, gemini_live_client
 
+    # Check if a batch job is currently uploading or waiting on Gemini
+    batch_busy = False
+    try:
+        db = get_database()
+        if db and db.trivia.has_pending_batch():  # type: ignore
+            batch_busy = True
+    except Exception:
+        pass
+    try:
+        bot = get_bot_instance()
+        cog = bot.get_cog("ClipTriviaCog") if bot else None
+        if cog and getattr(cog, "_batch_in_progress", False):
+            batch_busy = True
+    except Exception:
+        pass
+
     for client_obj, name in [(gemini_batch_client, "Batch"), (gemini_live_client, "Live")]:
         if not client_obj:
+            continue
+
+        if name == "Batch" and batch_busy:
+            print("⏸️ Skipping Gemini Batch API file cleanup — a batch job is currently uploading or in progress.")
             continue
 
         try:

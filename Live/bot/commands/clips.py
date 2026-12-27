@@ -164,6 +164,8 @@ class ClipTriviaCog(commands.Cog):
         self.bot = bot
         self.parser = ClipParsingService()
         self.target_channel_id = 1210874007591718982
+        self._batch_in_progress = False
+        self._live_processing_in_progress = False
         self.url_pattern = re.compile(
             r'https?://(?:www\.)?(?:clips\.twitch\.tv/\S+|twitch\.tv/\w+/clip/\S+|youtube\.com/clip/\S+|youtube\.com/shorts/\S+|youtu\.be/clip/\S+)'
         )
@@ -205,9 +207,17 @@ class ClipTriviaCog(commands.Cog):
 
         db = get_database()
 
-        # 1. Enforce only 1 batch job at a time
+        # 1. Enforce only 1 batch job (and 1 upload pass) at a time
+        if not dryrun and self._batch_in_progress:
+            msg = "⏳ A clip batch upload is already in progress. Skipping overlapping run."
+            if ctx:
+                await ctx.send(msg)
+            else:
+                logger.info(msg)
+            return 0, 0
+
         if not dryrun and db.trivia.has_pending_batch():
-            msg = "⏳ A clip batch job is currently PENDING. Aborting new batch creation."
+            msg = "⏳ A clip batch job is currently PENDING/PROCESSING. Aborting new batch creation."
             if ctx:
                 await ctx.send(msg)
             else:
@@ -237,6 +247,7 @@ class ClipTriviaCog(commands.Cog):
         found_count = 0
         total_unprocessed = 0
         clips_to_queue = []
+        seen_urls: set[str] = set()
         oldest_message_id = None
         messages_scanned = 0
 
@@ -251,6 +262,9 @@ class ClipTriviaCog(commands.Cog):
                 clip_url = match.group(0)
                 found_count += 1
                 canonical_url = canonicalize_clip_url(clip_url)
+                if canonical_url in seen_urls:
+                    continue
+                seen_urls.add(canonical_url)
 
                 if not db.trivia.clip_lore_exists(canonical_url):
                     total_unprocessed += 1
@@ -359,6 +373,8 @@ class ClipTriviaCog(commands.Cog):
         os.makedirs("temp", exist_ok=True)
         jsonl_lines = []
         uploaded_files = []
+        submitted_clips = []
+        self._batch_in_progress = True
 
         try:
             for idx, (msg, curl, canonical_url) in enumerate(clips_to_queue):
@@ -371,33 +387,40 @@ class ClipTriviaCog(commands.Cog):
                 file_id = f"clip_{msg.id}"
                 local_filename = f"temp/{file_id}.mp4"
 
-                # Download
-                logger.info(f"Downloading clip {idx+1}/{queued_count}: {curl}")
-                download_result = await asyncio.to_thread(self.parser._download_video_sync, curl, local_filename)
-                if not download_result or not os.path.exists(local_filename):
-                    logger.error(f"Failed to download video from {curl}")
-                    try:
-                        await msg.add_reaction("❌")
-                    except Exception:
-                        pass
-                    continue
+                try:
+                    # Download
+                    logger.info(f"Downloading clip {idx+1}/{queued_count}: {curl}")
+                    download_result = await asyncio.to_thread(self.parser._download_video_sync, curl, local_filename)
+                    if not download_result or not os.path.exists(local_filename):
+                        logger.error(f"Failed to download video from {curl}")
+                        try:
+                            await msg.add_reaction("❌")
+                        except Exception:
+                            pass
+                        continue
 
-                # Upload to Files API
-                logger.info(f"Uploading clip {idx+1} to Gemini Files API")
-                uploaded_file = await asyncio.to_thread(
-                    gemini_batch_client.files.upload,
-                    file=local_filename,
-                    config={'mime_type': 'video/mp4'}
-                )
-                uploaded_files.append(uploaded_file)
+                    # Upload to Files API (isolated per-clip so one failure doesn't abort the batch)
+                    logger.info(f"Uploading clip {idx+1} to Gemini Files API")
+                    uploaded_file = await asyncio.to_thread(
+                        gemini_batch_client.files.upload,
+                        file=local_filename,
+                        config={'mime_type': 'video/mp4'}
+                    )
+                    uploaded_files.append(uploaded_file)
 
-                # Append to JSONL (Gemini Developer Batch API uses "key" for custom request IDs)
-                jsonl_obj = {"key": f"{canonical_url}|{msg.id}", "request": {"contents": [{"role": "user", "parts": [
-                    {"fileData": {"fileUri": uploaded_file.uri, "mimeType": "video/mp4"}}, {"text": prompt}]}]}, }
-                jsonl_lines.append(json.dumps(jsonl_obj))
-
-                # Cleanup local file
-                os.remove(local_filename)
+                    # Append to JSONL (Gemini Developer Batch API uses "key" for custom request IDs)
+                    jsonl_obj = {"key": f"{canonical_url}|{msg.id}", "request": {"contents": [{"role": "user", "parts": [
+                        {"fileData": {"fileUri": uploaded_file.uri, "mimeType": "video/mp4"}}, {"text": prompt}]}]}, }
+                    jsonl_lines.append(json.dumps(jsonl_obj))
+                    submitted_clips.append((msg, curl, canonical_url))
+                except Exception as clip_err:
+                    logger.error(f"Skipping clip {idx+1}/{queued_count} ({curl}) due to upload error: {clip_err}")
+                finally:
+                    if os.path.exists(local_filename):
+                        try:
+                            os.remove(local_filename)
+                        except Exception:
+                            pass
 
             if not jsonl_lines:
                 if ctx:
@@ -418,8 +441,6 @@ class ClipTriviaCog(commands.Cog):
             uploaded_files.append(jsonl_upload)
 
             # Start batch
-            from google.genai import types
-
             from ..config import GEMINI_BATCH_MODEL
             logger.info("Submitting batch job...")
             batch_job = await asyncio.to_thread(
@@ -429,9 +450,8 @@ class ClipTriviaCog(commands.Cog):
             )
             job_id = batch_job.name
 
-            # Add to DB
-            for msg, curl, canonical_url in clips_to_queue:
-                # Add a dummy row to track the batch ID
+            # Add ONLY actually-submitted clips to DB
+            for msg, curl, canonical_url in submitted_clips:
                 db.trivia.add_pending_batch_clip(canonical_url, "Batch Pending Video")
                 db.trivia.update_clip_batch_job(canonical_url, job_id)
 
@@ -454,7 +474,8 @@ class ClipTriviaCog(commands.Cog):
                 except Exception as e:
                     logger.error(f"Failed to DM JAM about automated batch submission: {e}")
 
-            os.remove(jsonl_path)
+            if os.path.exists(jsonl_path):
+                os.remove(jsonl_path)
 
             # Update state
             if resume_from_state:
@@ -480,8 +501,21 @@ class ClipTriviaCog(commands.Cog):
                 except Exception:
                     pass
             if ctx:
-                await ctx.send(f"❌ Error creating batch: {str(e)[:100]}")
+                await ctx.send(f"❌ Error creating batch: {str(e)[:200]}")
+            else:
+                try:
+                    jam = await self.bot.fetch_user(JAM_USER_ID)
+                    if jam:
+                        await jam.send(
+                            f"❌ **Automated Clip Batch Failed**\n"
+                            f"Uploaded {len(submitted_clips)} clip(s) before error — rolled back uploaded files.\n"
+                            f"**Error:** `{str(e)[:300]}`"
+                        )
+                except Exception as dm_err:
+                    logger.error(f"Failed to DM JAM about batch failure: {dm_err}")
             return found_count, 0
+        finally:
+            self._batch_in_progress = False
 
     @commands.command(name="scan_clips")
     async def scan_clips(self, ctx, limit: int = 20):
@@ -508,8 +542,12 @@ class ClipTriviaCog(commands.Cog):
             await ctx.send("❌ Unauthorized.")
             return
 
-        if limit < 1 or limit > 100:
-            await ctx.send("❌ Please choose a limit between **1** and **100** clips per run (e.g. `!process_clips_live 25`).")
+        if limit < 1 or limit > 500:
+            await ctx.send("❌ Please choose a limit between **1** and **500** clips per run (e.g. `!process_clips_live 100`).")
+            return
+
+        if self._live_processing_in_progress:
+            await ctx.send("⏳ **Live clip processing is already running.** Please wait for the current run to finish.")
             return
 
         channel = self.bot.get_channel(self.target_channel_id)
@@ -520,97 +558,124 @@ class ClipTriviaCog(commands.Cog):
         db = get_database()
         import time as _time
 
-        start_time = _time.monotonic()
-        status_msg = await ctx.send(
-            f"🎬 **Live Clip Processing Started**\n"
-            f"Scanning <#{self.target_channel_id}> for up to **{limit}** unprocessed clip(s) using the main Gemini Live API..."
-        )
-
-        clips_to_process = []
-        total_unprocessed = 0
-
-        async for message in channel.history(limit=2000):
-            if message.author.bot:
-                continue
-            match = self.url_pattern.search(message.content)
-            if not match:
-                continue
-
-            clip_url = match.group(0)
-            canonical_url = canonicalize_clip_url(clip_url)
-            if not db.trivia.clip_lore_exists(canonical_url):
-                total_unprocessed += 1
-                if len(clips_to_process) < limit:
-                    clips_to_process.append((message, clip_url, canonical_url))
-
-        if not clips_to_process:
-            await status_msg.edit(content="✅ **No unprocessed clips found** in the last 2,000 messages!")
-            return
-
-        completed = 0
-        unprocessable = 0
-        failed = 0
-
-        for idx, (msg, clip_url, canonical_url) in enumerate(clips_to_process, start=1):
-            try:
-                ok = await self.parser.process_clip(clip_url, msg, is_batch=False)
-                if ok and db.trivia.is_clip_completed(canonical_url):
-                    completed += 1
-                    try:
-                        await msg.add_reaction("✅")
-                        if self.bot.user:
-                            await msg.remove_reaction("👀", self.bot.user)
-                            await msg.remove_reaction("❌", self.bot.user)
-                    except Exception:
-                        pass
-                elif ok:
-                    unprocessable += 1
-                    try:
-                        await msg.add_reaction("❌")
-                        if self.bot.user:
-                            await msg.remove_reaction("👀", self.bot.user)
-                    except Exception:
-                        pass
-                else:
-                    failed += 1
-            except Exception as clip_err:
-                logger.error(f"Live clip processing error for {clip_url}: {clip_err}")
-                failed += 1
-
-            # Update progress every 5 clips
-            if idx % 5 == 0 and idx < len(clips_to_process):
-                elapsed = int(_time.monotonic() - start_time)
-                try:
-                    await status_msg.edit(
-                        content=(
-                            f"🎬 **Live Clip Processing In Progress...** ({idx}/{len(clips_to_process)})\n"
-                            f"• ✅ Completed: **{completed}** | ⚠️ Unprocessable: **{unprocessable}** | ❌ Failed: **{failed}**\n"
-                            f"• Elapsed: **{elapsed}s**"
-                        )
-                    )
-                except Exception:
-                    pass
-
-            # Brief pause so Ash stays responsive to live Discord chat
-            if idx < len(clips_to_process):
-                await asyncio.sleep(1.5)
-
-        elapsed_total = _time.monotonic() - start_time
-        mins, secs = divmod(int(elapsed_total), 60)
-        avg_sec = elapsed_total / max(1, len(clips_to_process))
-        remaining = max(0, total_unprocessed - len(clips_to_process))
-
-        await status_msg.edit(
-            content=(
-                f"✅ **Live Clip Processing Complete**\n\n"
-                f"• **Processed:** {len(clips_to_process)} clip(s) in **{mins}m {secs}s** (~{avg_sec:.1f}s/clip)\n"
-                f"• ✅ **Completed:** {completed}\n"
-                f"• ⚠️ **Unprocessable (dud):** {unprocessable}\n"
-                f"• ❌ **Failed:** {failed}\n"
-                f"• 📊 **Remaining unprocessed (in last 2,000 msgs):** {remaining}\n\n"
-                f"*Token usage has been logged and will appear in tomorrow's 08:00 Daily System Report.*"
+        self._live_processing_in_progress = True
+        try:
+            start_time = _time.monotonic()
+            status_msg = await ctx.send(
+                f"🎬 **Live Clip Processing Started**\n"
+                f"Scanning <#{self.target_channel_id}> for up to **{limit}** unprocessed clip(s) using the main Gemini Live API..."
             )
-        )
+
+            clips_to_process = []
+            seen_urls: set[str] = set()
+            total_unprocessed = 0
+
+            async for message in channel.history(limit=5000):
+                if message.author.bot:
+                    continue
+                match = self.url_pattern.search(message.content)
+                if not match:
+                    continue
+
+                clip_url = match.group(0)
+                canonical_url = canonicalize_clip_url(clip_url)
+                if canonical_url in seen_urls:
+                    continue
+                seen_urls.add(canonical_url)
+
+                if not db.trivia.clip_lore_exists(canonical_url):
+                    total_unprocessed += 1
+                    if len(clips_to_process) < limit:
+                        clips_to_process.append((message, clip_url, canonical_url))
+
+            if not clips_to_process:
+                await status_msg.edit(content="✅ **No unprocessed clips found** in the last 5,000 messages!")
+                return
+
+            completed = 0
+            unprocessable = 0
+            failed = 0
+            consecutive_failures = 0
+            MAX_CONSECUTIVE_FAILURES = 10
+            stopped_early = False
+            processed_so_far = 0
+
+            for idx, (msg, clip_url, canonical_url) in enumerate(clips_to_process, start=1):
+                if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+                    stopped_early = True
+                    break
+
+                processed_so_far = idx
+                try:
+                    ok = await self.parser.process_clip(clip_url, msg, is_batch=False)
+                    if ok and db.trivia.is_clip_completed(canonical_url):
+                        completed += 1
+                        consecutive_failures = 0
+                        try:
+                            await msg.add_reaction("✅")
+                            if self.bot.user:
+                                await msg.remove_reaction("👀", self.bot.user)
+                                await msg.remove_reaction("❌", self.bot.user)
+                        except Exception:
+                            pass
+                    elif ok:
+                        unprocessable += 1
+                        consecutive_failures = 0
+                        try:
+                            await msg.add_reaction("❌")
+                            if self.bot.user:
+                                await msg.remove_reaction("👀", self.bot.user)
+                        except Exception:
+                            pass
+                    else:
+                        failed += 1
+                        consecutive_failures += 1
+                except Exception as clip_err:
+                    logger.error(f"Live clip processing error for {clip_url}: {clip_err}")
+                    failed += 1
+                    consecutive_failures += 1
+
+                # Update progress every 5 clips
+                if idx % 5 == 0 and idx < len(clips_to_process):
+                    elapsed = int(_time.monotonic() - start_time)
+                    try:
+                        await status_msg.edit(
+                            content=(
+                                f"🎬 **Live Clip Processing In Progress...** ({idx}/{len(clips_to_process)})\n"
+                                f"• ✅ Completed: **{completed}** | ⚠️ Unprocessable: **{unprocessable}** | ❌ Failed: **{failed}**\n"
+                                f"• Elapsed: **{elapsed}s**"
+                            )
+                        )
+                    except Exception:
+                        pass
+
+                # Brief pause so Ash stays responsive to live Discord chat
+                if idx < len(clips_to_process):
+                    await asyncio.sleep(1.5)
+
+            elapsed_total = _time.monotonic() - start_time
+            mins, secs = divmod(int(elapsed_total), 60)
+            avg_sec = elapsed_total / max(1, processed_so_far)
+            remaining = max(0, total_unprocessed - completed - unprocessable)
+            circuit_note = (
+                f"\n⚠️ **Stopped early:** Hit {MAX_CONSECUTIVE_FAILURES} consecutive failures (check logs/quota).\n"
+                if stopped_early else ""
+            )
+
+            await status_msg.edit(
+                content=(
+                    f"✅ **Live Clip Processing Complete**\n\n"
+                    f"• **Processed:** {processed_so_far} clip(s) in **{mins}m {secs}s** (~{avg_sec:.1f}s/clip)\n"
+                    f"• ✅ **Completed:** {completed}\n"
+                    f"• ⚠️ **Unprocessable (dud):** {unprocessable}\n"
+                    f"• ❌ **Failed:** {failed}\n"
+                    f"• 📊 **Remaining unprocessed (in last 5,000 msgs):** {remaining}"
+                    f"{circuit_note}\n\n"
+                    f"*Token usage has been logged and will appear in tomorrow's 08:00 Daily System Report.*"
+                )
+            )
+        finally:
+            self._live_processing_in_progress = False
 
     @commands.command(name="reset_clips")
     async def reset_clips(self, ctx):
