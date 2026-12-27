@@ -645,8 +645,8 @@ Each object in the JSON array MUST follow this exact format:
                         'lore_summary'])
                 clips = [
                     c for c in clips
-                    if c.get('canonical_url') not in avoid_clips
-                    and str(c.get('game_title') or '').strip().lower() not in ('', 'unknown', 'unknown game', 'none', 'n/a')
+                    if c.get('canonical_url') not in avoid_clips and
+                    str(c.get('game_title') or '').strip().lower() not in ('', 'unknown', 'unknown game', 'none', 'n/a')
                 ]
                 if not clips:
                     print("⚠️ TRIVIA DIRECTOR: Not enough clips for Clip_Quote_Guess")
@@ -1104,7 +1104,8 @@ Each object in the JSON array MUST follow this exact format:
                     _enforce_played_game_decoys(q_data, all_games, selected_category)
 
                     # Reject if any decoy is still a placeholder like "Unknown" or "None"
-                    if any(str(q_data.get(k) or "").strip().lower() in _bad_answers for k in ("decoy_1", "decoy_2", "decoy_3")):
+                    if any(str(q_data.get(k) or "").strip().lower()
+                           in _bad_answers for k in ("decoy_1", "decoy_2", "decoy_3")):
                         print("⚠️ TRIVIA DIRECTOR: Discarding multiple_choice question with Unknown/placeholder decoy")
                         continue
 
