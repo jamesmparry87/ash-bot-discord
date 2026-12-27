@@ -2103,7 +2103,6 @@ class TriviaDatabase:
                         reaction = %s,
                         trigger = %s,
                         lore_summary = %s,
-                        tags = %s,
                         notable_quote = %s,
                         emotion_category = %s,
                         characters_involved = %s,
@@ -2117,7 +2116,6 @@ class TriviaDatabase:
                         data.get('reaction', ''),
                         data.get('trigger', ''),
                         data.get('lore_summary', ''),
-                        ','.join(data.get('tags', [])),
                         data.get('notable_quote', ''),
                         data.get('emotion_category', ''),
                         data.get('characters_involved', ''),
@@ -2131,7 +2129,16 @@ class TriviaDatabase:
                 return cursor.rowcount > 0
         except Exception as e:
             print(f"Error updating from batch: {e}")
+            try:
+                conn.rollback()
+            except Exception:
+                pass
             return False
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     def get_random_clip_lore(self, limit: int = 1, required_fields: Optional[List[str]] = None) -> List[Dict[str, Any]]:
         """Retrieve random clip lore entries, optionally filtering for non-empty fields."""

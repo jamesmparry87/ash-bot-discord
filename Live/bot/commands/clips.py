@@ -4,8 +4,19 @@ import logging
 import os
 import re
 import traceback
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse, urlunparse
+
+
+def _is_recent_message(msg: Any, max_age_hours: int = 24) -> bool:
+    """Return True if a Discord message is newer than max_age_hours (avoids reaction spam on old backlog)."""
+    created_at = getattr(msg, "created_at", None)
+    if not isinstance(created_at, datetime):
+        return True  # Safe default for mock messages in tests
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - created_at <= timedelta(hours=max_age_hours)
 
 import discord
 from discord.ext import commands
@@ -271,8 +282,8 @@ class ClipTriviaCog(commands.Cog):
                     if len(clips_to_queue) < max_process:
                         clips_to_queue.append((message, clip_url, canonical_url))
                 else:
-                    # Clip already processed in DB - ensure it has the ✅ reaction ONLY if it is completed
-                    if db.trivia.is_clip_completed(canonical_url):
+                    # Clip already processed in DB - ensure recent clips have the ✅ reaction (skip old backlog to avoid notification spam)
+                    if db.trivia.is_clip_completed(canonical_url) and _is_recent_message(message):
                         has_tick = any(str(r.emoji) == "✅" for r in message.reactions)
                         if not has_tick:
                             try:
@@ -378,11 +389,12 @@ class ClipTriviaCog(commands.Cog):
 
         try:
             for idx, (msg, curl, canonical_url) in enumerate(clips_to_queue):
-                # Acknowledge visually
-                try:
-                    await msg.add_reaction("👀")
-                except Exception:
-                    pass
+                # Acknowledge visually only on recent clips (skip old backlog to avoid notification spam)
+                if _is_recent_message(msg):
+                    try:
+                        await msg.add_reaction("👀")
+                    except Exception:
+                        pass
 
                 file_id = f"clip_{msg.id}"
                 local_filename = f"temp/{file_id}.mp4"
@@ -393,10 +405,11 @@ class ClipTriviaCog(commands.Cog):
                     download_result = await asyncio.to_thread(self.parser._download_video_sync, curl, local_filename)
                     if not download_result or not os.path.exists(local_filename):
                         logger.error(f"Failed to download video from {curl}")
-                        try:
-                            await msg.add_reaction("❌")
-                        except Exception:
-                            pass
+                        if _is_recent_message(msg):
+                            try:
+                                await msg.add_reaction("❌")
+                            except Exception:
+                                pass
                         continue
 
                     # Upload to Files API (isolated per-clip so one failure doesn't abort the batch)
@@ -611,22 +624,25 @@ class ClipTriviaCog(commands.Cog):
                     if ok and db.trivia.is_clip_completed(canonical_url):
                         completed += 1
                         consecutive_failures = 0
-                        try:
-                            await msg.add_reaction("✅")
-                            if self.bot.user:
-                                await msg.remove_reaction("👀", self.bot.user)
-                                await msg.remove_reaction("❌", self.bot.user)
-                        except Exception:
-                            pass
+                        # Only react on recent clips (<24h) so old backlog runs don't spam clip posters
+                        if _is_recent_message(msg):
+                            try:
+                                await msg.add_reaction("✅")
+                                if self.bot.user:
+                                    await msg.remove_reaction("👀", self.bot.user)
+                                    await msg.remove_reaction("❌", self.bot.user)
+                            except Exception:
+                                pass
                     elif ok:
                         unprocessable += 1
                         consecutive_failures = 0
-                        try:
-                            await msg.add_reaction("❌")
-                            if self.bot.user:
-                                await msg.remove_reaction("👀", self.bot.user)
-                        except Exception:
-                            pass
+                        if _is_recent_message(msg):
+                            try:
+                                await msg.add_reaction("❌")
+                                if self.bot.user:
+                                    await msg.remove_reaction("👀", self.bot.user)
+                            except Exception:
+                                pass
                     else:
                         failed += 1
                         consecutive_failures += 1

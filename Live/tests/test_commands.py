@@ -783,8 +783,8 @@ class TestClipQualityControl:
         }
         trivia_db.update_clip_lore_from_batch("https://twitch.tv/clip/1", dud_data)
         executed_params = mock_cursor.execute.call_args[0][1]
-        # batch_status is 11th parameter (index 10)
-        assert executed_params[10] == "UNPROCESSABLE"
+        # batch_status is 10th parameter (index 9, after removing non-existent tags column)
+        assert executed_params[9] == "UNPROCESSABLE"
 
         # 2. Dud: Missing reaction
         dud_data2 = {
@@ -797,7 +797,7 @@ class TestClipQualityControl:
         }
         trivia_db.update_clip_lore_from_batch("https://twitch.tv/clip/2", dud_data2)
         executed_params2 = mock_cursor.execute.call_args[0][1]
-        assert executed_params2[10] == "UNPROCESSABLE"
+        assert executed_params2[9] == "UNPROCESSABLE"
 
         # 3. Valid: Good quote, reaction, outcome, summary
         valid_data = {
@@ -810,7 +810,7 @@ class TestClipQualityControl:
         }
         trivia_db.update_clip_lore_from_batch("https://twitch.tv/clip/3", valid_data)
         executed_params3 = mock_cursor.execute.call_args[0][1]
-        assert executed_params3[10] == "COMPLETED"
+        assert executed_params3[9] == "COMPLETED"
 
     @pytest.mark.asyncio
     async def test_poll_gemini_batches_rejects_dud_and_sends_detailed_dm(self):

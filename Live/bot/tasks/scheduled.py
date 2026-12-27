@@ -1705,6 +1705,7 @@ async def poll_gemini_batches():
 
                 completed_clips = []
                 unprocessable_clips = []
+                db_failed_clips = []
 
                 # Parse JSONL output
                 for line in output_data.strip().split("\n"):
@@ -1787,8 +1788,8 @@ async def poll_gemini_batches():
                         is_valid = len(rejection_reasons) == 0
                         status = "COMPLETED" if is_valid else "UNPROCESSABLE"
 
-                        # DB update
-                        db.trivia.update_clip_lore_from_batch(canonical_url, {
+                        # DB update — MUST verify save succeeded before reacting or counting as completed
+                        db_saved = db.trivia.update_clip_lore_from_batch(canonical_url, {
                             "game_title": data.get("game_title", "Unknown"),
                             "reaction": data.get("reaction", ""),
                             "trigger": data.get("trigger", ""),
@@ -1801,18 +1802,25 @@ async def poll_gemini_batches():
                             "batch_status": status
                         })
 
-                        # Retroactive React & Tracking
+                        if not db_saved:
+                            print(f"❌ DB SAVE FAILED for batch clip {canonical_url} — skipping ✅ reaction")
+                            db_failed_clips.append(canonical_url)
+                            continue
+
+                        # Retroactive React & Tracking (only after confirmed DB save, and only on recent clips <24h to avoid notification spam)
                         if channel:
                             try:
+                                from ..commands.clips import _is_recent_message
                                 msg = await channel.fetch_message(msg_id)
-                                if is_valid:
-                                    await msg.add_reaction("✅")
-                                    await msg.remove_reaction("👀", bot.user)
-                                    await msg.remove_reaction("❌", bot.user)
-                                else:
-                                    await msg.add_reaction("❌")
-                                    await msg.remove_reaction("👀", bot.user)
-                                    await msg.remove_reaction("✅", bot.user)
+                                if _is_recent_message(msg):
+                                    if is_valid:
+                                        await msg.add_reaction("✅")
+                                        await msg.remove_reaction("👀", bot.user)
+                                        await msg.remove_reaction("❌", bot.user)
+                                    else:
+                                        await msg.add_reaction("❌")
+                                        await msg.remove_reaction("👀", bot.user)
+                                        await msg.remove_reaction("✅", bot.user)
                             except Exception as react_err:
                                 print(f"Failed to update reactions on message {msg_id}: {react_err}")
 
@@ -1824,19 +1832,21 @@ async def poll_gemini_batches():
                     except Exception as e:
                         print(f"Error parsing batch result for line: {e}")
 
-                # Send DM to JAM
+                # Send DM to JAM with verified DB-saved counts
                 try:
                     from ..config import JAM_USER_ID
                     jam = await bot.fetch_user(JAM_USER_ID)
                     if jam:
                         summary_msg = f"🎬 **Batch Job Completed**\nJob ID: `{job_id}`\n"
                         summary_msg += f"• **Successfully processed:** {len(completed_clips)} clips\n"
+                        if db_failed_clips:
+                            summary_msg += f"• ❌ **Database save failures:** {len(db_failed_clips)} clips (NOT marked ✅)\n"
                         if unprocessable_clips:
                             summary_msg += f"• **Rejected / Unprocessable:** {len(unprocessable_clips)} clips\n\n"
                             summary_msg += "⚠️ **Unprocessable Clips (failed quality control):**\n"
                             for u_url, u_mid, u_reason in unprocessable_clips:
                                 summary_msg += f"- <{u_url}> — *{u_reason}*\n"
-                        else:
+                        elif not db_failed_clips:
                             summary_msg += "• All clips passed quality control!\n"
 
                         if len(summary_msg) <= 2000:
@@ -1848,19 +1858,21 @@ async def poll_gemini_batches():
                 except Exception as e:
                     print(f"Failed to DM JAM about batch completion: {e}")
 
-                # Release any leftover placeholder rows for this job that weren't in the output
-                try:
-                    leftover = db.trivia.clear_batch_job_clips(job_id)  # type: ignore
-                    if leftover > 0:
-                        print(f"🧹 Released {leftover} unreturned placeholder clip(s) from completed batch {job_id}")
-                except Exception as clear_err:
-                    print(f"⚠️ Failed to clear leftover rows for batch {job_id}: {clear_err}")
+                # Only release leftovers & delete the Gemini batch job if DB saves did not fail wholesale
+                if not db_failed_clips:
+                    try:
+                        leftover = db.trivia.clear_batch_job_clips(job_id)  # type: ignore
+                        if leftover > 0:
+                            print(f"🧹 Released {leftover} unreturned placeholder clip(s) from completed batch {job_id}")
+                    except Exception as clear_err:
+                        print(f"⚠️ Failed to clear leftover rows for batch {job_id}: {clear_err}")
 
-                # Clean up Gemini API Files to save space
-                try:
-                    await asyncio.to_thread(gemini_batch_client.batches.delete, name=job_id)
-                except Exception as del_err:
-                    print(f"Failed to delete batch job from API: {del_err}")
+                    try:
+                        await asyncio.to_thread(gemini_batch_client.batches.delete, name=job_id)
+                    except Exception as del_err:
+                        print(f"Failed to delete batch job from API: {del_err}")
+                else:
+                    print(f"⚠️ Skipping batch deletion for {job_id} because {len(db_failed_clips)} clip(s) failed to save to DB")
 
             elif state_name in ("FAILED", "JOB_STATE_FAILED", "CANCELLED", "JOB_STATE_CANCELLED", "EXPIRED", "JOB_STATE_EXPIRED"):
                 print(f"❌ Batch {job_id} ended with state {state_name}! Clearing stuck placeholder rows...")

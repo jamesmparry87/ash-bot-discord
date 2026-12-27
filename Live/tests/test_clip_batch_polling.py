@@ -249,3 +249,103 @@ def test_process_backlog_batch_skips_overlapping_run():
         found, queued = asyncio.run(cog.process_backlog_batch(search_limit=10, max_process=5, ctx=None))
 
     assert (found, queued) == (0, 0)
+
+
+def test_poll_gemini_batches_does_not_react_or_delete_when_db_save_fails():
+    """If update_clip_lore_from_batch returns False, do NOT add ✅, report failure, and keep batch job."""
+    mock_bot, mock_msg, mock_jam = _make_mock_bot_and_channel()
+
+    mock_db = MagicMock()
+    mock_db.trivia = MagicMock()
+    mock_db.trivia.get_pending_batch_clips = MagicMock(return_value=[
+        {"canonical_url": "https://www.twitch.tv/jonesyspacecat/clip/FailSave1", "batch_job_id": "batches/jobfaildb", "batch_status": "PROCESSING"}
+    ])
+    mock_db.trivia.update_clip_lore_from_batch = MagicMock(return_value=False)
+    mock_db.trivia.clear_batch_job_clips = MagicMock(return_value=0)
+    mock_db.log_token_usage = MagicMock()
+
+    clip_payload = {
+        "game_title": "Elden Ring",
+        "reaction": "Screamed",
+        "trigger": "Rune Bear",
+        "lore_summary": "Ambushed by Rune Bear.",
+        "notable_quote": "Oh no not the giant bear again!",
+        "emotion_category": "Terror",
+        "characters_involved": "Rune Bear",
+        "clip_outcome": "Death",
+    }
+    jsonl_line = json.dumps({
+        "key": "https://www.twitch.tv/jonesyspacecat/clip/FailSave1|111222333",
+        "response": {
+            "candidates": [{"content": {"parts": [{"text": json.dumps(clip_payload)}]}}],
+        },
+    }).encode("utf-8")
+
+    fake_batch = SimpleNamespace(
+        state=SimpleNamespace(name="JOB_STATE_SUCCEEDED"),
+        dest=SimpleNamespace(file_name="files/output-faildb"),
+    )
+
+    mock_client = MagicMock()
+    mock_client.batches.get = MagicMock(return_value=fake_batch)
+    mock_client.files.download = MagicMock(return_value=jsonl_line)
+    mock_client.batches.delete = MagicMock()
+
+    with patch.object(scheduled, "get_bot_instance", return_value=mock_bot), \
+         patch.object(scheduled, "get_database", return_value=mock_db), \
+         patch("bot.handlers.ai_handler.gemini_batch_client", mock_client):
+        asyncio.run(scheduled.poll_gemini_batches.coro())
+
+    mock_msg.add_reaction.assert_not_awaited()
+    mock_client.batches.delete.assert_not_called()
+    mock_db.trivia.clear_batch_job_clips.assert_not_called()
+    dm_text = mock_jam.send.call_args.args[0]
+    assert "Database save failures" in dm_text
+    assert "0 clips" in dm_text
+
+
+def test_process_clips_live_skips_reactions_on_old_backlog_messages():
+    """Old backlog clips (>24h old) are saved silently without adding reactions (avoids pinging posters)."""
+    from datetime import datetime, timedelta, timezone
+    import discord
+    from bot.commands import clips as clips_mod
+    from bot.config import JAM_USER_ID
+
+    mock_bot = MagicMock()
+    mock_bot.user = MagicMock()
+
+    old_msg = MagicMock()
+    old_msg.id = 777888
+    old_msg.author = MagicMock(bot=False)
+    old_msg.created_at = datetime.now(timezone.utc) - timedelta(days=5)
+    old_msg.content = "Old clip https://clips.twitch.tv/OldOzricClip99"
+    old_msg.add_reaction = AsyncMock()
+    old_msg.remove_reaction = AsyncMock()
+
+    async def _fake_history(limit=5000):
+        yield old_msg
+
+    mock_channel = MagicMock(spec=discord.TextChannel)
+    mock_channel.history = _fake_history
+    mock_bot.get_channel = MagicMock(return_value=mock_channel)
+
+    status_msg = MagicMock()
+    status_msg.edit = AsyncMock()
+
+    ctx = MagicMock()
+    ctx.author = MagicMock(id=JAM_USER_ID)
+    ctx.send = AsyncMock(return_value=status_msg)
+
+    mock_db = MagicMock()
+    mock_db.trivia = MagicMock()
+    mock_db.trivia.clip_lore_exists = MagicMock(return_value=False)
+    mock_db.trivia.is_clip_completed = MagicMock(return_value=True)
+
+    with patch.object(clips_mod, "get_database", return_value=mock_db):
+        cog = clips_mod.ClipTriviaCog(mock_bot)
+        cog.parser.process_clip = AsyncMock(return_value=True)
+        asyncio.run(cog.process_clips_live.callback(cog, ctx, 25))
+
+    cog.parser.process_clip.assert_awaited_once()
+    old_msg.add_reaction.assert_not_awaited()
+    old_msg.remove_reaction.assert_not_awaited()
