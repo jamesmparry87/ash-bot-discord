@@ -221,9 +221,9 @@ def test_cleanup_gemini_files_skips_batch_files_when_batch_active():
     mock_live_client.files.delete = MagicMock()
 
     with patch.object(scheduled, "get_database", return_value=mock_db), \
-         patch.object(scheduled, "get_bot_instance", return_value=None), \
-         patch("bot.handlers.ai_handler.gemini_batch_client", mock_batch_client), \
-         patch("bot.handlers.ai_handler.gemini_live_client", mock_live_client):
+            patch.object(scheduled, "get_bot_instance", return_value=None), \
+            patch("bot.handlers.ai_handler.gemini_batch_client", mock_batch_client), \
+            patch("bot.handlers.ai_handler.gemini_live_client", mock_live_client):
         asyncio.run(scheduled.cleanup_gemini_files.coro())
 
     mock_batch_client.files.delete.assert_not_called()
