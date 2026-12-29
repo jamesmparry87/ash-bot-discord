@@ -1,8 +1,3 @@
-import discord
-from ..handlers.ai_handler import upload_and_analyze_media
-from ..database import get_database
-from ..config import JAM_USER_ID, JONESY_USER_ID
-from discord.ext import commands
 import asyncio
 import json
 import logging
@@ -12,6 +7,13 @@ import traceback
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse, urlunparse
+
+import discord
+from discord.ext import commands
+
+from ..config import JAM_USER_ID, JONESY_USER_ID
+from ..database import get_database
+from ..handlers.ai_handler import upload_and_analyze_media
 
 
 def _is_recent_message(msg: Any, max_age_hours: int = 24) -> bool:
