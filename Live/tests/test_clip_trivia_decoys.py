@@ -122,3 +122,20 @@ def test_enforce_played_game_decoys_leaves_reaction_answers_untouched():
     assert q_data["decoy_1"] == "Paused the game and hid behind her hands"
     assert q_data["decoy_2"] == "Tried to mount Torrent and got knocked off"
     assert q_data["decoy_3"] == "Laughed nervously and threw a firebomb"
+
+
+def test_build_clip_decoy_inspiration_filters_joy_out_of_tense_scenarios():
+    """Tense target clips (Shock/Terror) filter out Joy cheering clips when enough non-Joy habits exist."""
+    mock_db = MagicMock()
+    mock_db.trivia = MagicMock()
+    mock_db.trivia.get_random_clip_lore = MagicMock(return_value=[
+        {"canonical_url": "https://twitch.tv/c/1", "game_title": "Mad Max", "emotion_category": "Shock", "reaction": "Gasped loudly", "trigger": "Crash"},
+        {"canonical_url": "https://twitch.tv/c/2", "game_title": "Outlast", "emotion_category": "Terror", "reaction": "Screamed and ran", "trigger": "Ambush"},
+        {"canonical_url": "https://twitch.tv/c/3", "game_title": "Lies of P", "emotion_category": "Frustration", "reaction": "Groaned at controls", "trigger": "Fall"},
+        {"canonical_url": "https://twitch.tv/c/4", "game_title": "Elden Ring", "emotion_category": "Rage", "reaction": "Yelled at the boss", "trigger": "Death"},
+        {"canonical_url": "https://twitch.tv/c/5", "game_title": "Space Marine", "emotion_category": "Joy", "reaction": "CHEERED VICTORY DANCE", "trigger": "Win"},
+    ])
+    selected = [{"canonical_url": "https://twitch.tv/c/target", "game_title": "Mad Max", "emotion_category": "Shock"}]
+    guidance = _build_clip_decoy_inspiration(mock_db, selected, [])
+    assert "CHEERED VICTORY DANCE" not in guidance
+    assert "Gasped loudly" in guidance

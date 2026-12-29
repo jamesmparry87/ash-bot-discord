@@ -31,15 +31,33 @@ def _build_clip_decoy_inspiration(
     sections: List[str] = []
 
     # 1. Sample real Jonesy behaviour from OTHER completed clips for authentic decoys
+    habit_lines: List[str] = []
+    tone_note = "all emotions"
     try:
         other_clips = current_db.trivia.get_random_clip_lore(
-            limit=12,
+            limit=30,
             required_fields=['reaction', 'trigger']
         ) or []
         other_clips = [c for c in other_clips if c.get('canonical_url') not in selected_urls]
+
+        # Prefer tone-compatible emotions so we don't feed victory cheering into a crash/jump-scare question
+        target_emotions = {
+            str(c.get('emotion_category') or '').strip().lower()
+            for c in selected_clips
+            if c.get('emotion_category')
+        }
+        tense_emotions = {'shock', 'terror', 'frustration', 'rage', 'confusion'}
+        if target_emotions and target_emotions.issubset(tense_emotions):
+            tone_matched = [
+                c for c in other_clips
+                if str(c.get('emotion_category') or '').strip().lower() != 'joy'
+            ]
+            if len(tone_matched) >= 4:
+                other_clips = tone_matched
+                tone_note = "tone-matched (non-Joy)"
+
         if other_clips:
             sample = random.sample(other_clips, min(8, len(other_clips)))
-            habit_lines = []
             for c in sample:
                 g_name = c.get('game_title') or 'a stream'
                 react = (c.get('reaction') or '').strip()
@@ -57,6 +75,8 @@ def _build_clip_decoy_inspiration(
                 "All 3 decoys MUST sound authentically like something Jonesy would actually do or say. "
                 "Riff on her REAL proven habits, reactions, and chaotic moments from these OTHER clips "
                 "(adapted to fit the question's game/context) so all 4 options feel genuinely plausible. "
+                "Every decoy MUST match the emotional tone and physical logic of the scenario "
+                "(e.g., do NOT invent victory cheering for a car crash, death, or jump scare). "
                 "Never use lazy, generic, or obviously out-of-character filler options.\n"
                 "JONESY'S PROVEN BEHAVIOUR FROM OTHER CLIPS (FOR DECOY INSPIRATION ONLY - DO NOT MAKE THESE THE QUESTION):\n" +
                 "\n".join(habit_lines))
@@ -64,6 +84,7 @@ def _build_clip_decoy_inspiration(
         print(f"⚠️ TRIVIA DIRECTOR: Could not load other clips for decoy inspiration: {e}")
 
     # 2. Provide real played games so game-title decoys are always games Jonesy has actually played
+    curated_games: List[str] = []
     if include_played_games and all_games:
         target_games = {(c.get('game_title') or '').strip().lower() for c in selected_clips}
         target_genres = set()
@@ -94,6 +115,17 @@ def _build_clip_decoy_inspiration(
                 "Jonesy has ACTUALLY played (never invent a game she hasn't played):\n" +
                 ", ".join(curated_games)
             )
+
+    if habit_lines:
+        print(
+            f"🎭 TRIVIA DIRECTOR: Injected {len(habit_lines)} real clip habits ({tone_note}) "
+            f"+ {len(curated_games)} played games for decoy inspiration"
+        )
+    else:
+        print(
+            f"⚠️ TRIVIA DIRECTOR: No other clip habits loaded — falling back to generic decoys "
+            f"({len(curated_games)} played games injected)"
+        )
 
     return ("\n\n" + "\n\n".join(sections) + "\n") if sections else ""
 
@@ -174,6 +206,7 @@ def _enforce_played_game_decoys(
                     return cand
         return None
 
+    replaced_count = 0
     for key in ("decoy_1", "decoy_2", "decoy_3"):
         decoy_val = str(q_data.get(key) or "").strip()
         matched_game = played_by_lower.get(decoy_val.lower())
@@ -195,6 +228,9 @@ def _enforce_played_game_decoys(
                     f"'{decoy_val}' with played game '{replacement}'"
                 )
                 q_data[key] = replacement
+                replaced_count += 1
+
+    print(f"🎮 TRIVIA DIRECTOR: Verified game-title decoys against played_games ({replaced_count} replaced)")
 
 
 async def generate_ai_trivia_question(context: str = "trivia",
