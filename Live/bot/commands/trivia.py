@@ -1526,12 +1526,29 @@ class TriviaCommands(commands.Cog):
                 await ctx.send("❌ **Database offline.** Cannot generate questions without database connection.")
                 return
 
+            # Support `!generatequestions help` for quick command reference
+            if category and category.lower() in ('help', 'categories', 'list'):
+                await ctx.send(
+                    "🧠 **Trivia Generation Command Reference**\n\n"
+                    "• `!generatequestions <1-5>` — Generate **clip-based** questions *(default)*\n"
+                    "• `!generatequestions <1-5> stats` — Generate **channel stats** questions\n"
+                    "• `!generatequestions <1-5> all` — Generate from **all** categories (clips + stats)\n"
+                    "• `!generatequestions <1-5> <Category>` — Force a specific category:\n"
+                    "  • *Clips:* `Clip_Vibe_Check`, `Clip_Quote_Guess`, `Clip_Famous_Last_Words`, `Clip_Cause_And_Effect`, `Clip_What_Happened_Next`\n"
+                    "  • *Stats:* `Playtime_Battle`, `Series_Comparison`, `Series_Total_Episodes`, `YouTube_Views_Champ`\n\n"
+                    "📋 **Queue & Approval Commands:**\n"
+                    "• `!approvals` — Clear stuck sessions & resume pending approvals\n"
+                    "• `!approvequestion auto` — Load pending DB questions into the queue\n"
+                    "• `!triviapoolstatus` — Check available question inventory"
+                )
+                return
+
             # Limit to reasonable number
             if count < 1 or count > 5:
                 await ctx.send("❌ **Invalid count.** Please specify 1-5 questions to generate.")
                 return
 
-            cat_msg = f" for category **{category}**" if category else ""
+            cat_msg = f" for category **{category}**" if category else " (**clip-based**, default)"
             await ctx.send(f"🧠 **Manual Question Generation**\n\nGenerating {count} trivia question(s){cat_msg} for your approval... This may take a moment.")
 
             from ..handlers.conversations import (
@@ -1607,10 +1624,13 @@ class TriviaCommands(commands.Cog):
 
             # Send summary
             if successful_generations > 0:
-                await ctx.send(f"✅ **Question Generation Complete**\n\n"
-                               f"Successfully generated and sent {successful_generations}/{count} questions to JAM for approval.\n"
-                               f"Failed: {failed_generations}\n\n"
-                               f"*JAM should receive individual DMs for each question requiring approval.*")
+                await ctx.send(
+                    f"✅ **Question Generation Complete**\n\n"
+                    f"Successfully queued **{successful_generations}/{count}** question(s) for JAM approval (sent one at a time).\n"
+                    f"Failed: {failed_generations}\n\n"
+                    f"💡 *Defaults to clip questions. Other options: `!generatequestions <1-5> stats`, `!generatequestions <1-5> all`, "
+                    f"`!generatequestions help` (full category list), or `!approvals` to resume pending reviews.*"
+                )
             else:
                 await ctx.send(f"❌ **Question Generation Failed**\n\n"
                                f"Unable to generate any questions. This could be due to:\n"
@@ -1698,10 +1718,14 @@ class TriviaCommands(commands.Cog):
                 needed = minimum_required - available_count
                 embed.add_field(
                     name="💡 **Recommendations**",
-                    value=f"• Generate {needed} more questions with `!generatequestions {needed}`\n• Reset old questions with `!resettrivia`\n• Add manual questions with `!addtrivia`",
+                    value=(
+                        f"• Generate {needed} more questions with `!generatequestions {needed}` (clips by default; use `!generatequestions help` for `stats`/`all`)\n"
+                        f"• Resume pending approvals with `!approvals`\n"
+                        f"• Reset old questions with `!resettrivia` or add manually with `!addtrivia`"
+                    ),
                     inline=False)
 
-            embed.set_footer(text="Use !generatequestions <count> to create new questions")
+            embed.set_footer(text="Defaults to clips • Use !generatequestions help for categories or !approvals to resume")
 
             await ctx.send(embed=embed)
 
@@ -1744,10 +1768,10 @@ class TriviaCommands(commands.Cog):
                 name="📝 **Question Management**",
                 value=(
                     "`!addtrivia` - Submit question to database\n"
-                    "`!approvequestion auto` - Send next priority question for review\n"
-                    "`!approvequestion generate` - Generate AI question for approval\n"
+                    "`!approvals` - Resume pending approvals or clear stuck sessions\n"
+                    "`!approvequestion auto` - Load pending questions into the approval queue\n"
                     "`!listpendingquestions` - Review available question inventory\n"
-                    "`!generatequestions <count>` - Generate multiple AI questions"
+                    "`!generatequestions <1-5> [clip|stats|all|<category>]` - Generate AI questions (defaults to clips; use `!generatequestions help` for categories)"
                 ),
                 inline=False
             )

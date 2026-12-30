@@ -218,8 +218,8 @@ class AnnouncementsCommands(commands.Cog):
                 f"• **New Content:** {analysis_results.get('new_content_count', 0)} videos/VODs\n"
                 f"• **Total Duration:** {analysis_results.get('new_hours', 0)} hours\n"
                 f"• **Total Views:** {analysis_results.get('new_views', 0):,}\n\n"
-                f"📬 **Approval request sent to your DMs.**\n"
-                f"*Review and approve the message before it can be posted.*"
+                f"📬 **Approval request queued for your DMs.**\n"
+                f"*Review and approve the message before it can be posted (type `!approvals` anytime if you need to resume).*"
             )
 
             # Start the approval workflow
@@ -344,8 +344,8 @@ class AnnouncementsCommands(commands.Cog):
                 f"• **Messages Analyzed:** {len(all_messages)}\n"
                 f"• **Notable Moments Found:** {len(analysis_modules)}\n"
                 f"• **Selected Module:** {chosen_moment['type'].replace('_', ' ').title()}\n\n"
-                f"📬 **Approval request sent to your DMs.**\n"
-                f"*Review and approve the message before it can be posted.*"
+                f"📬 **Approval request queued for your DMs.**\n"
+                f"*Review and approve the message before it can be posted (type `!approvals` anytime if you need to resume).*"
             )
 
             # Start the approval workflow

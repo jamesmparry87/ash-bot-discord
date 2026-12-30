@@ -359,3 +359,87 @@ def create_pacific_datetime(
         minute,
         second,
         tzinfo=US_PACIFIC_TIMEZONE)
+
+
+def calculate_easter_sunday(year: int) -> datetime:
+    """Calculate Gregorian Easter Sunday for a given year (Anonymous Gregorian algorithm)."""
+    a = year % 19
+    b = year // 100
+    c = year % 100
+    d = b // 4
+    e = b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i = c // 4
+    k = c % 4
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    month = (h + l - 7 * m + 114) // 31
+    day = ((h + l - 7 * m + 114) % 31) + 1
+    return datetime(year, month, day, tzinfo=UK_TIMEZONE)
+
+
+def get_upcoming_events(reference_date: Optional[datetime] = None, lookahead_days: int = 10) -> list[dict]:
+    """
+    Return known seasonal/community events occurring today or within `lookahead_days`.
+    Covers Christmas, New Year, Easter, Halloween, Pops Arcade's birthday, and Captain Jonesy's birthday (if configured).
+    """
+    if reference_date is None:
+        reference_date = get_uk_time()
+    ref_day = reference_date.date()
+
+    from ..config import JONESY_BIRTH_DAY, JONESY_BIRTH_MONTH
+
+    upcoming: list[dict] = []
+    years_to_check = [ref_day.year, ref_day.year + 1]
+
+    for yr in years_to_check:
+        easter_dt = calculate_easter_sunday(yr).date()
+        events = [
+            ("Christmas", datetime(yr, 12, 25).date(), "Acknowledge Christmas with dry, analytical Ash-style holiday commentary for the crew."),
+            ("New Year's Day", datetime(yr, 1, 1).date(), "Acknowledge the upcoming New Year / annual orbital cycle reset in Ash's dry style."),
+            ("Easter", easter_dt, "Acknowledge Easter weekend / spring festivities in Ash's analytical style."),
+            ("Halloween", datetime(yr, 10, 31).date(), "Acknowledge Halloween — an especially fitting time for horror streams and xenomorph-adjacent festivities."),
+            ("Pops Arcade's Birthday", datetime(yr, 10, 14).date(), "Optionally include a brief, begrudging acknowledgment of Moderator Pops Arcade's upcoming birthday."),
+        ]
+        if JONESY_BIRTH_MONTH and JONESY_BIRTH_DAY:
+            try:
+                events.append((
+                    "Captain Jonesy's Birthday",
+                    datetime(yr, int(JONESY_BIRTH_MONTH), int(JONESY_BIRTH_DAY)).date(),
+                    "Celebrate Commanding Officer Captain Jonesy's upcoming birthday with warm (for an android) deference and crew enthusiasm!"
+                ))
+            except ValueError:
+                pass
+
+        for name, ev_date, guidance in events:
+            delta = (ev_date - ref_day).days
+            if 0 <= delta <= lookahead_days:
+                upcoming.append({
+                    "name": name,
+                    "date": ev_date,
+                    "days_away": delta,
+                    "guidance": guidance,
+                })
+
+    upcoming.sort(key=lambda item: item["days_away"])
+    return upcoming
+
+
+def get_upcoming_events_context(reference_date: Optional[datetime] = None, lookahead_days: int = 10) -> str:
+    """Format upcoming known events as a prompt section for Monday/Friday greetings (or empty string if none)."""
+    events = get_upcoming_events(reference_date=reference_date, lookahead_days=lookahead_days)
+    if not events:
+        return ""
+
+    lines = ["\n\n=== UPCOMING KNOWN EVENTS ==="]
+    for ev in events:
+        if ev["days_away"] == 0:
+            timing = "TODAY"
+        elif ev["days_away"] == 1:
+            timing = "tomorrow"
+        else:
+            timing = f"in {ev['days_away']} days ({ev['date'].strftime('%b %d')})"
+        lines.append(f"- {ev['name']} ({timing}): {ev['guidance']}")
+    return "\n".join(lines) + "\n"

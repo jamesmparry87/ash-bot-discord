@@ -322,12 +322,25 @@ async def generate_ai_trivia_question(context: str = "trivia",
             'Clip_What_Happened_Next': {'weight': 1.2},
         }
 
-        categories = list(TRIVIA_CATEGORIES.keys())
-        if force_category:
-            if force_category.lower() == 'clip':
-                categories = [c for c in categories if c.startswith('Clip_')]
-            elif force_category in TRIVIA_CATEGORIES:
-                categories = [force_category]
+        all_category_names = list(TRIVIA_CATEGORIES.keys())
+        clip_categories = [c for c in all_category_names if c.startswith('Clip_')]
+        stats_categories = [c for c in all_category_names if not c.startswith('Clip_')]
+
+        # Default to 100% Clip_* categories now that clip_lore has 1,200+ clips;
+        # stats/mixed/specific categories remain available on-demand via force_category.
+        if not force_category:
+            categories = clip_categories
+        else:
+            fc_lower = force_category.strip().lower()
+            if fc_lower in ('clip', 'clips'):
+                categories = clip_categories
+            elif fc_lower in ('stats', 'stat'):
+                categories = stats_categories
+            elif fc_lower in ('all', 'mixed', 'any'):
+                categories = all_category_names
+            else:
+                matched = [c for c in all_category_names if c.lower() == fc_lower]
+                categories = matched if matched else clip_categories
 
         # Get all games - we compute answers ourselves from real data
         all_games = current_db.get_all_played_games()

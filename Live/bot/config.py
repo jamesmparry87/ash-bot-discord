@@ -17,6 +17,9 @@ GUILD_ID = 869525857562161182  # Captain Jonesy's Discord Server ID
 # TIER 1: User ID Overrides (Highest Priority - Never Changes)
 # These specific individuals have hardcoded personalities that override all other detection
 JONESY_USER_ID = 651329927895056384       # Captain Jonesy - Commanding Officer
+# Birthday config for seasonal/birthday greeting awareness (4 November)
+JONESY_BIRTH_MONTH = int(os.getenv('JONESY_BIRTH_MONTH', '11'))
+JONESY_BIRTH_DAY = int(os.getenv('JONESY_BIRTH_DAY', '4'))
 # Clearance: COMMANDING_OFFICER
 # Relationship: COMMANDING_OFFICER (Protect at all costs)
 

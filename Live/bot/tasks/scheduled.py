@@ -728,16 +728,8 @@ async def friday_community_analysis():
 
         from ..handlers.ai_handler import generate_friday_report
 
-        strikes_count = 0
-        try:
-            if hasattr(db, 'users') and hasattr(db.users, 'get_all_strikes'):
-                strikes_data = db.users.get_all_strikes()
-                strikes_count = sum(strikes_data.values()) if strikes_data else 0
-        except Exception as e:
-            print(f"Error fetching strikes: {e}")
-
-        # Try dynamic AI generation first
-        debrief, status = await generate_friday_report(analysis_cache, strikes_count)
+        # Try dynamic AI generation first (never include private strike data in public briefings)
+        debrief, status = await generate_friday_report(analysis_cache)
         if status != "success":
             debrief = None
 

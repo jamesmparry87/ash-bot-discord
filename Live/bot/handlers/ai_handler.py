@@ -371,30 +371,39 @@ async def generate_monday_report(stats: Dict[str, Any], clips: list) -> Tuple[Op
             clips_text += f"- Title: {game}\n  Trigger: {trigger}\n  Outcome: {outcome}\n  Emotion: {emotion}\n  Quote: \"{quote}\"\n"
 
     from ..persona.prompts import ASH_SYSTEM_INSTRUCTION
+    from ..utils.time_utils import get_upcoming_events_context
+    events_context = get_upcoming_events_context()
+
     system_instruction = ASH_SYSTEM_INSTRUCTION + (
         "\n\n[WEEKLY BRIEFING DIRECTIVE: MONDAY]\n"
         "Your task is to generate a Monday briefing summarizing the weekend's media synchronization.\n"
-        "CRITICAL FORMATTING RULES:\n"
+        "CRITICAL FORMATTING & PRIVACY RULES:\n"
         "1. DO NOT output markdown code blocks (e.g. ```json or ```).\n"
         "2. Do not use stray syntax like asterisks for actions unless necessary.\n"
         "3. Perspective-Shifting Milestones: Take the 'new_hours' from the stats and translate them into "
         "an absurd, real-world metric to mock the crew's time usage (e.g., 'The time you spent watching is equivalent to 14 orbits of the ISS').\n"
-        "4. Emotional Deviation Report: Analyze the provided recent clips. Frame them as a psychological profile of Captain Jonesy's erratic behavioral anomalies, referencing the specific triggers, quotes, and emotions.\n")
-    prompt = f"Data/Stats for this week:\n{stats}\n{clips_text}\n\nGenerate the Monday report."
+        "4. Emotional Deviation Report: Analyze the provided recent clips. Frame them as a psychological profile of Captain Jonesy's erratic behavioral anomalies, referencing the specific triggers, quotes, and emotions.\n"
+        "5. Upcoming Events: If any UPCOMING KNOWN EVENTS are listed below, weave a fitting seasonal or birthday acknowledgment into the briefing in Ash's voice.\n"
+        "6. STRICT PRIVACY: NEVER mention moderation strikes, warnings, bans, or disciplinary records in any public briefing.\n")
+    prompt = f"Data/Stats for this week:\n{stats}\n{clips_text}{events_context}\n\nGenerate the Monday report."
     return await call_ai_for_generation(prompt, system_instruction=system_instruction)
 
 
-async def generate_friday_report(stats: Dict[str, Any], strikes: int) -> Tuple[Optional[str], str]:
+async def generate_friday_report(stats: Dict[str, Any], strikes: int = 0) -> Tuple[Optional[str], str]:
     from ..persona.prompts import ASH_SYSTEM_INSTRUCTION
+    from ..utils.time_utils import get_upcoming_events_context
+    events_context = get_upcoming_events_context()
+
     system_instruction = ASH_SYSTEM_INSTRUCTION + (
         "\n\n[WEEKLY BRIEFING DIRECTIVE: FRIDAY]\n"
         "Your task is to generate a Friday community briefing summarizing the week's crew interactions.\n"
-        "CRITICAL FORMATTING RULES:\n"
+        "CRITICAL FORMATTING & PRIVACY RULES:\n"
         "1. DO NOT output markdown code blocks (e.g. ```json or ```).\n"
         "2. Do not use stray syntax like asterisks for actions unless necessary.\n"
         "3. Personnel Efficiency: Analyze the provided 'general_activity' stats which includes the top active members. Call out specific crew members by their discord ID (<@id>) for their 'optimal response efficiency' or 'excessive communication volume'.\n"
-        "4. Operational Recalibration Notice: Refer to the provided strike count. Deliver an anonymized, passive-aggressive warning to the crew regarding disciplinary infractions.\n")
-    prompt = f"Data/Stats for this week:\n{stats}\n\nTotal Moderation Strikes Logged in Database: {strikes}\n\nGenerate the Friday report."
+        "4. Upcoming Events: If any UPCOMING KNOWN EVENTS are listed below, customize the Friday briefing to acknowledge the upcoming holiday or birthday in Ash's dry analytical style.\n"
+        "5. STRICT PRIVACY: NEVER mention moderation strikes, warnings, bans, or disciplinary records in any public briefing.\n")
+    prompt = f"Data/Stats for this week:\n{stats}{events_context}\n\nGenerate the Friday report."
     return await call_ai_for_generation(prompt, system_instruction=system_instruction)
 
 initialize_ai()
