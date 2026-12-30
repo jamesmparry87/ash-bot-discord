@@ -397,11 +397,33 @@ def get_upcoming_events(reference_date: Optional[datetime] = None, lookahead_day
     for yr in years_to_check:
         easter_dt = calculate_easter_sunday(yr).date()
         events = [
-            ("Christmas", datetime(yr, 12, 25).date(), "Acknowledge Christmas with dry, analytical Ash-style holiday commentary for the crew."),
-            ("New Year's Day", datetime(yr, 1, 1).date(), "Acknowledge the upcoming New Year / annual orbital cycle reset in Ash's dry style."),
-            ("Easter", easter_dt, "Acknowledge Easter weekend / spring festivities in Ash's analytical style."),
-            ("Halloween", datetime(yr, 10, 31).date(), "Acknowledge Halloween — an especially fitting time for horror streams and xenomorph-adjacent festivities."),
-            ("Pops Arcade's Birthday", datetime(yr, 10, 14).date(), "Optionally include a brief, begrudging acknowledgment of Moderator Pops Arcade's upcoming birthday."),
+            ("Christmas",
+             datetime(
+                 yr,
+                 12,
+                 25).date(),
+                "Acknowledge Christmas with dry, analytical Ash-style holiday commentary for the crew."),
+            ("New Year's Day",
+             datetime(
+                 yr,
+                 1,
+                 1).date(),
+                "Acknowledge the upcoming New Year / annual orbital cycle reset in Ash's dry style."),
+            ("Easter",
+             easter_dt,
+             "Acknowledge Easter weekend / spring festivities in Ash's analytical style."),
+            ("Halloween",
+             datetime(
+                 yr,
+                 10,
+                 31).date(),
+                "Acknowledge Halloween — an especially fitting time for horror streams and xenomorph-adjacent festivities."),
+            ("Pops Arcade's Birthday",
+             datetime(
+                 yr,
+                 10,
+                 14).date(),
+             "Optionally include a brief, begrudging acknowledgment of Moderator Pops Arcade's upcoming birthday."),
         ]
         if JONESY_BIRTH_MONTH and JONESY_BIRTH_DAY:
             try:

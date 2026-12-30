@@ -61,7 +61,7 @@ def test_friday_and_monday_reports_never_include_strikes_and_include_events():
         return "Mock briefing text", "success"
 
     with patch.object(ai_handler, "call_ai_for_generation", new=AsyncMock(side_effect=_fake_call_ai)), \
-         patch("bot.utils.time_utils.get_upcoming_events_context", return_value="\n\n=== UPCOMING KNOWN EVENTS ===\n- Christmas (in 3 days)\n"):
+            patch("bot.utils.time_utils.get_upcoming_events_context", return_value="\n\n=== UPCOMING KNOWN EVENTS ===\n- Christmas (in 3 days)\n"):
         asyncio.run(ai_handler.generate_friday_report({"modules": []}, strikes=42))
         asyncio.run(ai_handler.generate_monday_report({"new_hours": 5}, []))
 
