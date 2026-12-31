@@ -829,8 +829,7 @@ async def handle_jam_approval_conversation(message: discord.Message) -> None:
                             else:
                                 approval_response += (
                                     f"ℹ️ *Queue empty. Generate more with `!generatequestions <1-5>` (clips by default), "
-                                    f"`!generatequestions <1-5> stats`, `!generatequestions <1-5> all`, or `!generatequestions help`.*\n\n"
-                                )
+                                    f"`!generatequestions <1-5> stats`, `!generatequestions <1-5> all`, or `!generatequestions help`.*\n\n")
 
                             approval_response += "*Mission intelligence database updated. Question approved for deployment.*"
 
@@ -943,8 +942,7 @@ async def handle_jam_approval_conversation(message: discord.Message) -> None:
                 else:
                     rejection_msg += (
                         f"ℹ️ *No more questions pending approval. Generate more with `!generatequestions <1-5>` (clips by default), "
-                        f"`!generatequestions <1-5> stats`, `!generatequestions <1-5> all`, or `!generatequestions help`.*"
-                    )
+                        f"`!generatequestions <1-5> stats`, `!generatequestions <1-5> all`, or `!generatequestions help`.*")
 
                 await message.reply(rejection_msg)
 

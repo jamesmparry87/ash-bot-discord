@@ -1721,11 +1721,11 @@ class TriviaCommands(commands.Cog):
                     value=(
                         f"• Generate {needed} more questions with `!generatequestions {needed}` (clips by default; use `!generatequestions help` for `stats`/`all`)\n"
                         f"• Resume pending approvals with `!approvals`\n"
-                        f"• Reset old questions with `!resettrivia` or add manually with `!addtrivia`"
-                    ),
+                        f"• Reset old questions with `!resettrivia` or add manually with `!addtrivia`"),
                     inline=False)
 
-            embed.set_footer(text="Defaults to clips • Use !generatequestions help for categories or !approvals to resume")
+            embed.set_footer(
+                text="Defaults to clips • Use !generatequestions help for categories or !approvals to resume")
 
             await ctx.send(embed=embed)
 
