@@ -128,9 +128,8 @@ def test_process_backlog_batch_dms_jam_when_all_clips_fail():
     with patch("bot.commands.clips.get_database", return_value=mock_db), \
             patch("bot.handlers.ai_handler.gemini_batch_client", mock_client):
         cog = ClipTriviaCog(mock_bot)
-        cog.parser._download_video_with_error = MagicMock(
-            return_value=(None, "ERROR: You have requested downloading the video partially, but ffmpeg is not installed. Aborting")
-        )
+        cog.parser._download_video_with_error = MagicMock(return_value=(
+            None, "ERROR: You have requested downloading the video partially, but ffmpeg is not installed. Aborting"))
         found, queued = asyncio.run(
             cog.process_backlog_batch(search_limit=50, max_process=10, ctx=None, resume_from_state=False)
         )

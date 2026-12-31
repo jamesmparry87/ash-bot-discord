@@ -79,9 +79,25 @@ def classify_clip_error(error_msg: Optional[str]) -> Tuple[str, bool]:
         return "Missing ffmpeg (YouTube partial download)", False
     if "sign in to confirm" in text or "--cookies" in text or "confirm you’re not a bot" in text or "confirm you're not a bot" in text:
         return "YouTube bot-check (cookies required)", False
-    if any(k in text for k in ("429", "resource_exhausted", "quota", "gemini analysis failed", "rate limit", "503", "service unavailable")):
+    if any(
+        k in text for k in (
+            "429",
+            "resource_exhausted",
+            "quota",
+            "gemini analysis failed",
+            "rate limit",
+            "503",
+            "service unavailable")):
         return "Gemini API / quota error", True
-    if any(k in text for k in ("private video", "video unavailable", "404", "does not exist", "has been removed", "not found", "clip is no longer available")):
+    if any(
+        k in text for k in (
+            "private video",
+            "video unavailable",
+            "404",
+            "does not exist",
+            "has been removed",
+            "not found",
+            "clip is no longer available")):
         return "Clip deleted or unavailable", False
     return "Download or upload error", False
 
