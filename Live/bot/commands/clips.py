@@ -1,11 +1,12 @@
 import asyncio
+from collections import Counter
 import json
 import logging
 import os
 import re
 import traceback
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse, urlunparse
 
 import discord
@@ -67,12 +68,51 @@ def canonicalize_clip_url(url: str) -> str:
         return url
 
 
+def classify_clip_error(error_msg: Optional[str]) -> Tuple[str, bool]:
+    """Classify a clip processing error into (human_readable_category, is_transient_api_error).
+
+    Transient API errors (e.g. Gemini quota/rate limits) should NOT bench clips.
+    Per-clip or environment download errors get 1 retry and then are benched so they don't block the queue.
+    """
+    text = (error_msg or "").lower()
+    if "ffmpeg is not installed" in text or ("ffmpeg" in text and "partial" in text):
+        return "Missing ffmpeg (YouTube partial download)", False
+    if "sign in to confirm" in text or "--cookies" in text or "confirm you’re not a bot" in text or "confirm you're not a bot" in text:
+        return "YouTube bot-check (cookies required)", False
+    if any(k in text for k in ("429", "resource_exhausted", "quota", "gemini analysis failed", "rate limit", "503", "service unavailable")):
+        return "Gemini API / quota error", True
+    if any(k in text for k in ("private video", "video unavailable", "404", "does not exist", "has been removed", "not found", "clip is no longer available")):
+        return "Clip deleted or unavailable", False
+    return "Download or upload error", False
+
+
+def _format_failure_summary(
+    failure_reasons: Counter,
+    retry_queued_count: int,
+    benched_count: int,
+) -> str:
+    """Format a concise breakdown of clip failures for Discord messages and admin DMs."""
+    lines = []
+    if failure_reasons:
+        for reason, count in failure_reasons.most_common():
+            lines.append(f"  • {count}× {reason}")
+    status_parts = []
+    if retry_queued_count:
+        status_parts.append(f"**{retry_queued_count}** queued for 1 retry")
+    if benched_count:
+        status_parts.append(f"**{benched_count}** benched (skipped on future runs)")
+    if status_parts:
+        lines.append("• Action taken: " + ", ".join(status_parts))
+    return "\n".join(lines)
+
+
 class ClipParsingService:
     def __init__(self):
         self.db = get_database()
+        self.last_error: Optional[str] = None
 
-    def _download_video_sync(self, url: str, output_path: str) -> Optional[str]:
-        """Synchronous yt-dlp download to be run in a thread."""
+    def _download_video_with_error(self, url: str, output_path: str) -> Tuple[Optional[str], Optional[str]]:
+        """Synchronous yt-dlp download returning (output_path, error_message)."""
         import yt_dlp
 
         ydl_opts = {
@@ -86,13 +126,20 @@ class ClipParsingService:
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:  # type: ignore
                 ydl.download([url])
-            return output_path
+            return output_path, None
         except Exception as e:
-            logger.error(f"yt-dlp download failed for {url}: {e}")
-            return None
+            err_str = str(e)
+            logger.error(f"yt-dlp download failed for {url}: {err_str}")
+            return None, err_str
+
+    def _download_video_sync(self, url: str, output_path: str) -> Optional[str]:
+        """Synchronous yt-dlp download to be run in a thread."""
+        result, _ = self._download_video_with_error(url, output_path)
+        return result
 
     async def process_clip(self, url: str, message: discord.Message, is_batch: bool = True) -> bool:
         """Download, analyze, and save clip lore. Returns True on success."""
+        self.last_error = None
         canonical_url = canonicalize_clip_url(url)
 
         # Pre-flight check
@@ -107,9 +154,11 @@ class ClipParsingService:
         try:
             # 1. Download asynchronously
             print(f"📥 Downloading clip: {url}")
-            download_result = await asyncio.to_thread(self._download_video_sync, url, local_filename)
+            download_result, download_error = await asyncio.to_thread(
+                self._download_video_with_error, url, local_filename
+            )
             if not download_result or not os.path.exists(local_filename):
-                raise RuntimeError(f"Failed to download video from {url}")
+                raise RuntimeError(download_error or f"Failed to download video from {url}")
 
             # Prepare dynamic prompt with known games list
             played_games = self.db.games.get_all_played_games()
@@ -159,6 +208,7 @@ class ClipParsingService:
             return success
 
         except Exception as e:
+            self.last_error = str(e)
             logger.error(f"Error processing clip {url}: {e}")
             return False
 
@@ -181,6 +231,20 @@ class ClipTriviaCog(commands.Cog):
         self.url_pattern = re.compile(
             r'https?://(?:www\.)?(?:clips\.twitch\.tv/\S+|twitch\.tv/\w+/clip/\S+|youtube\.com/clip/\S+|youtube\.com/shorts/\S+|youtu\.be/clip/\S+)'
         )
+
+    async def _notify_jam(self, content: str) -> None:
+        """Safely DM JAM_USER_ID with server-side clip alerts (chunked if long)."""
+        try:
+            jam = await self.bot.fetch_user(JAM_USER_ID)
+            if not jam:
+                return
+            if len(content) <= 1950:
+                await jam.send(content)
+            else:
+                for i in range(0, len(content), 1900):
+                    await jam.send(content[i:i + 1900])
+        except Exception as e:
+            logger.error(f"Failed to DM JAM: {e}")
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
@@ -371,6 +435,9 @@ class ClipTriviaCog(commands.Cog):
             logger.error(msg)
             if ctx:
                 await ctx.send(msg)
+            else:
+                scan_type = "Historical Backlog" if resume_from_state else "Recent Clips"
+                await self._notify_jam(f"🚨 **Automated Clip Scan Alert ({scan_type})**\n{msg}")
             return found_count, 0
 
         if ctx:
@@ -387,6 +454,9 @@ class ClipTriviaCog(commands.Cog):
         jsonl_lines = []
         uploaded_files = []
         submitted_clips = []
+        failure_reasons: Counter = Counter()
+        retry_queued_count = 0
+        benched_count = 0
         self._batch_in_progress = True
 
         try:
@@ -404,9 +474,21 @@ class ClipTriviaCog(commands.Cog):
                 try:
                     # Download
                     logger.info(f"Downloading clip {idx+1}/{queued_count}: {curl}")
-                    download_result = await asyncio.to_thread(self.parser._download_video_sync, curl, local_filename)
+                    download_result, download_error = await asyncio.to_thread(
+                        self.parser._download_video_with_error, curl, local_filename
+                    )
                     if not download_result or not os.path.exists(local_filename):
                         logger.error(f"Failed to download video from {curl}")
+                        category, is_transient_api = classify_clip_error(download_error)
+                        failure_reasons[category] += 1
+                        if not is_transient_api:
+                            recorded_status = db.trivia.record_clip_failure(
+                                canonical_url, category, original_url=curl
+                            )
+                            if recorded_status == 'BENCHED':
+                                benched_count += 1
+                            else:
+                                retry_queued_count += 1
                         if _is_recent_message(msg):
                             try:
                                 await msg.add_reaction("❌")
@@ -430,6 +512,16 @@ class ClipTriviaCog(commands.Cog):
                     submitted_clips.append((msg, curl, canonical_url))
                 except Exception as clip_err:
                     logger.error(f"Skipping clip {idx+1}/{queued_count} ({curl}) due to upload error: {clip_err}")
+                    category, is_transient_api = classify_clip_error(str(clip_err))
+                    failure_reasons[category] += 1
+                    if not is_transient_api:
+                        recorded_status = db.trivia.record_clip_failure(
+                            canonical_url, category, original_url=curl
+                        )
+                        if recorded_status == 'BENCHED':
+                            benched_count += 1
+                        else:
+                            retry_queued_count += 1
                 finally:
                     if os.path.exists(local_filename):
                         try:
@@ -438,8 +530,17 @@ class ClipTriviaCog(commands.Cog):
                             pass
 
             if not jsonl_lines:
+                failure_breakdown = _format_failure_summary(failure_reasons, retry_queued_count, benched_count)
+                fail_msg = (
+                    f"❌ **All {queued_count} clip(s) failed to download or upload.**\n"
+                    f"{failure_breakdown}\n\n"
+                    f"*Use `!benched_clips` to inspect or `!unbench_clips [filter]` to re-queue later.*"
+                )
                 if ctx:
-                    await ctx.send("❌ All clips failed to download or upload.")
+                    await ctx.send(fail_msg)
+                else:
+                    scan_type = "Historical Backlog" if resume_from_state else "Recent Clips"
+                    await self._notify_jam(f"🚨 **Automated Clip Scan Alert ({scan_type})**\n{fail_msg}")
                 return found_count, 0
 
             # Create JSONL file
@@ -471,23 +572,23 @@ class ClipTriviaCog(commands.Cog):
                 db.trivia.update_clip_batch_job(canonical_url, job_id)
 
             msg = f"🚀 Batch Job {job_id} successfully submitted with {len(jsonl_lines)} clips!"
-            remaining = total_unprocessed - len(jsonl_lines)
+            remaining = total_unprocessed - len(jsonl_lines) - benched_count
             if remaining > 0:
                 msg += f"\n📊 There are at least **{remaining}** more unprocessed clips in the current scan range."
             else:
                 msg += f"\n✅ All clips in the current scan range have been processed."
 
+            if failure_reasons:
+                total_failed = sum(failure_reasons.values())
+                failure_breakdown = _format_failure_summary(failure_reasons, retry_queued_count, benched_count)
+                msg += f"\n\n⚠️ **Download/Upload Warnings ({total_failed} clip(s) failed):**\n{failure_breakdown}"
+
             logger.info(msg)
             if ctx:
                 await ctx.send(msg)
             else:
-                try:
-                    jam = await self.bot.fetch_user(JAM_USER_ID)
-                    if jam:
-                        scan_type = "Historical Backlog" if resume_from_state else "Recent Clips"
-                        await jam.send(f"🤖 **Automated Clip Scan ({scan_type})**\n{msg}")
-                except Exception as e:
-                    logger.error(f"Failed to DM JAM about automated batch submission: {e}")
+                scan_type = "Historical Backlog" if resume_from_state else "Recent Clips"
+                await self._notify_jam(f"🤖 **Automated Clip Scan ({scan_type})**\n{msg}")
 
             if os.path.exists(jsonl_path):
                 os.remove(jsonl_path)
@@ -614,6 +715,9 @@ class ClipTriviaCog(commands.Cog):
             MAX_CONSECUTIVE_FAILURES = 10
             stopped_early = False
             processed_so_far = 0
+            failure_reasons: Counter = Counter()
+            retry_queued_count = 0
+            benched_count = 0
 
             for idx, (msg, clip_url, canonical_url) in enumerate(clips_to_process, start=1):
                 if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
@@ -648,10 +752,30 @@ class ClipTriviaCog(commands.Cog):
                     else:
                         failed += 1
                         consecutive_failures += 1
+                        category, is_transient_api = classify_clip_error(self.parser.last_error)
+                        failure_reasons[category] += 1
+                        if not is_transient_api:
+                            recorded_status = db.trivia.record_clip_failure(
+                                canonical_url, category, original_url=clip_url
+                            )
+                            if recorded_status == 'BENCHED':
+                                benched_count += 1
+                            else:
+                                retry_queued_count += 1
                 except Exception as clip_err:
                     logger.error(f"Live clip processing error for {clip_url}: {clip_err}")
                     failed += 1
                     consecutive_failures += 1
+                    category, is_transient_api = classify_clip_error(str(clip_err))
+                    failure_reasons[category] += 1
+                    if not is_transient_api:
+                        recorded_status = db.trivia.record_clip_failure(
+                            canonical_url, category, original_url=clip_url
+                        )
+                        if recorded_status == 'BENCHED':
+                            benched_count += 1
+                        else:
+                            retry_queued_count += 1
 
                 # Update progress every 5 clips
                 if idx % 5 == 0 and idx < len(clips_to_process):
@@ -674,11 +798,16 @@ class ClipTriviaCog(commands.Cog):
             elapsed_total = _time.monotonic() - start_time
             mins, secs = divmod(int(elapsed_total), 60)
             avg_sec = elapsed_total / max(1, processed_so_far)
-            remaining = max(0, total_unprocessed - completed - unprocessable)
+            remaining = max(0, total_unprocessed - completed - unprocessable - benched_count)
             circuit_note = (
-                f"\n⚠️ **Stopped early:** Hit {MAX_CONSECUTIVE_FAILURES} consecutive failures (check logs/quota).\n"
+                f"\n⚠️ **Stopped early:** Hit {MAX_CONSECUTIVE_FAILURES} consecutive failures.\n"
                 if stopped_early else ""
             )
+            failure_section = ""
+            if failure_reasons:
+                failure_section = "\n\n📋 **Failure Breakdown:**\n" + _format_failure_summary(
+                    failure_reasons, retry_queued_count, benched_count
+                )
 
             await status_msg.edit(
                 content=(
@@ -688,12 +817,53 @@ class ClipTriviaCog(commands.Cog):
                     f"• ⚠️ **Unprocessable (dud):** {unprocessable}\n"
                     f"• ❌ **Failed:** {failed}\n"
                     f"• 📊 **Remaining unprocessed (in last 5,000 msgs):** {remaining}"
-                    f"{circuit_note}\n\n"
+                    f"{circuit_note}{failure_section}\n\n"
                     f"*Token usage has been logged and will appear in tomorrow's 08:00 Daily System Report.*"
                 )
             )
         finally:
             self._live_processing_in_progress = False
+
+    @commands.command(name="benched_clips")
+    async def benched_clips(self, ctx):
+        """[Admin] View counts and failure reasons for benched or retry-pending clips."""
+        if ctx.author.id not in [JAM_USER_ID, JONESY_USER_ID]:
+            await ctx.send("❌ Unauthorized.")
+            return
+
+        db = get_database()
+        summary = db.trivia.get_benched_clips_summary()
+        benched = summary.get("benched", 0)
+        retry_pending = summary.get("retry_pending", 0)
+        reasons = summary.get("reasons", {})
+
+        if benched == 0 and retry_pending == 0:
+            await ctx.send("✅ There are currently **0** benched or retry-pending clips.")
+            return
+
+        lines = [
+            "📋 **Benched & Retry-Pending Clips**",
+            f"• 🪑 **Benched (ignored):** {benched}",
+            f"• 🔁 **Retry Pending (1 retry left):** {retry_pending}",
+        ]
+        if reasons:
+            lines.append("\n**Reasons:**")
+            for reason, count in reasons.items():
+                lines.append(f"  • {count}× {reason}")
+        lines.append("\n*Use `!unbench_clips all` (or `!unbench_clips youtube` / `!unbench_clips twitch`) to re-queue them.*")
+        await ctx.send("\n".join(lines))
+
+    @commands.command(name="unbench_clips")
+    async def unbench_clips(self, ctx, url_filter: str = "all"):
+        """[Admin] Re-queue benched/retry-pending clips (filter: all, youtube, twitch, or substring)."""
+        if ctx.author.id not in [JAM_USER_ID, JONESY_USER_ID]:
+            await ctx.send("❌ Unauthorized.")
+            return
+
+        db = get_database()
+        cleared = db.trivia.unbench_clips(url_filter=url_filter)
+        filter_label = "all benched/retry-pending" if url_filter.lower() == "all" else f"matching `{url_filter}`"
+        await ctx.send(f"♻️ Cleared **{cleared}** clip(s) ({filter_label}). They will be picked up on the next scan.")
 
     @commands.command(name="reset_clips")
     async def reset_clips(self, ctx):

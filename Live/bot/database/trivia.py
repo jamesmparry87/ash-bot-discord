@@ -1886,18 +1886,134 @@ class TriviaDatabase:
             return False
 
     def clip_lore_exists(self, canonical_url: str) -> bool:
-        """Check if a clip has already been analyzed and stored in the database."""
+        """Check if a clip is already handled in the database (skipping RETRY_PENDING so it gets 1 retry)."""
         conn = self.db.get_connection()
         try:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT 1 FROM clip_lore WHERE canonical_url = %s",
+                    "SELECT batch_status FROM clip_lore WHERE canonical_url = %s",
                     (canonical_url,)
                 )
-                return cur.fetchone() is not None
+                row = cur.fetchone()
+                if row is None:
+                    return False
+                # RETRY_PENDING clips are intentionally allowed one retry on the next pass
+                return row.get('batch_status') != 'RETRY_PENDING'
         except Exception as e:
             logger.error(f"Error checking clip lore existence: {e}")
             return False
+        finally:
+            conn.close()
+
+    def record_clip_failure(
+        self,
+        canonical_url: str,
+        reason: str,
+        original_url: Optional[str] = None,
+        max_retries: int = 1,
+    ) -> str:
+        """Record a clip download/upload failure. Gives 1 retry (RETRY_PENDING), then benches (BENCHED)."""
+        initial_status = 'BENCHED' if max_retries <= 0 else 'RETRY_PENDING'
+        conn = self.db.get_connection()
+        if not conn:
+            return initial_status
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO clip_lore (
+                        canonical_url, original_url, batch_status, retry_count, failure_reason
+                    ) VALUES (%s, %s, %s, 1, %s)
+                    ON CONFLICT (canonical_url) DO UPDATE SET
+                        retry_count = COALESCE(clip_lore.retry_count, 0) + 1,
+                        failure_reason = EXCLUDED.failure_reason,
+                        batch_status = CASE
+                            WHEN COALESCE(clip_lore.retry_count, 0) + 1 > %s THEN 'BENCHED'
+                            ELSE 'RETRY_PENDING'
+                        END
+                    WHERE clip_lore.batch_status IS DISTINCT FROM 'COMPLETED'
+                    RETURNING batch_status
+                    """,
+                    (canonical_url, original_url or canonical_url, initial_status, reason[:500], max_retries)
+                )
+                row = cur.fetchone()
+                conn.commit()
+                if row and row.get('batch_status'):
+                    return str(row['batch_status'])
+                return 'COMPLETED'
+        except Exception as e:
+            logger.error(f"Error recording clip failure for {canonical_url}: {e}")
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            return initial_status
+        finally:
+            conn.close()
+
+    def unbench_clips(self, url_filter: Optional[str] = None) -> int:
+        """Delete BENCHED / RETRY_PENDING placeholder rows so clips re-enter the processing queue."""
+        conn = self.db.get_connection()
+        if not conn:
+            return 0
+        try:
+            with conn.cursor() as cur:
+                if url_filter and url_filter.lower() != 'all':
+                    cur.execute(
+                        """
+                        DELETE FROM clip_lore
+                        WHERE batch_status IN ('BENCHED', 'RETRY_PENDING')
+                          AND canonical_url ILIKE %s
+                        """,
+                        (f"%{url_filter}%",)
+                    )
+                else:
+                    cur.execute(
+                        "DELETE FROM clip_lore WHERE batch_status IN ('BENCHED', 'RETRY_PENDING')"
+                    )
+                deleted = cur.rowcount
+                conn.commit()
+                return deleted
+        except Exception as e:
+            logger.error(f"Error unbenching clips: {e}")
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            return 0
+        finally:
+            conn.close()
+
+    def get_benched_clips_summary(self) -> Dict[str, Any]:
+        """Return counts of BENCHED and RETRY_PENDING clips along with a breakdown by failure reason."""
+        summary: Dict[str, Any] = {"benched": 0, "retry_pending": 0, "reasons": {}}
+        conn = self.db.get_connection()
+        if not conn:
+            return summary
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT batch_status, COALESCE(failure_reason, 'Unknown') AS reason, COUNT(*) AS cnt
+                    FROM clip_lore
+                    WHERE batch_status IN ('BENCHED', 'RETRY_PENDING')
+                    GROUP BY batch_status, COALESCE(failure_reason, 'Unknown')
+                    ORDER BY cnt DESC
+                    """
+                )
+                for row in cur.fetchall():
+                    cnt = int(row['cnt'])
+                    status = row['batch_status']
+                    reason = row['reason']
+                    if status == 'BENCHED':
+                        summary['benched'] += cnt
+                    elif status == 'RETRY_PENDING':
+                        summary['retry_pending'] += cnt
+                    summary['reasons'][reason] = summary['reasons'].get(reason, 0) + cnt
+                return summary
+        except Exception as e:
+            logger.error(f"Error getting benched clips summary: {e}")
+            return summary
         finally:
             conn.close()
 
@@ -1949,10 +2065,22 @@ class TriviaDatabase:
                     INSERT INTO clip_lore (
                         canonical_url, original_url, game_title, reaction, trigger, lore_summary,
                         notable_quote, emotion_category, characters_involved, clip_outcome,
-                        submitted_by_discord_id, message_id, batch_status
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        submitted_by_discord_id, message_id, batch_status, failure_reason
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NULL)
                     ON CONFLICT (canonical_url) DO UPDATE SET
-                        batch_status = EXCLUDED.batch_status
+                        original_url = EXCLUDED.original_url,
+                        game_title = EXCLUDED.game_title,
+                        reaction = EXCLUDED.reaction,
+                        trigger = EXCLUDED.trigger,
+                        lore_summary = EXCLUDED.lore_summary,
+                        notable_quote = EXCLUDED.notable_quote,
+                        emotion_category = EXCLUDED.emotion_category,
+                        characters_involved = EXCLUDED.characters_involved,
+                        clip_outcome = EXCLUDED.clip_outcome,
+                        submitted_by_discord_id = EXCLUDED.submitted_by_discord_id,
+                        message_id = EXCLUDED.message_id,
+                        batch_status = EXCLUDED.batch_status,
+                        failure_reason = NULL
                 """, (canonical_url, original_url, game_title, reaction, trigger, lore_summary,
                       notable_quote, emotion_category, characters_involved, clip_outcome,
                       submitted_by, message_id, status))
@@ -2108,7 +2236,8 @@ class TriviaDatabase:
                         characters_involved = %s,
                         clip_outcome = %s,
                         message_id = %s,
-                        batch_status = %s
+                        batch_status = %s,
+                        failure_reason = NULL
                     WHERE canonical_url = %s
                     """,
                     (

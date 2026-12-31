@@ -442,6 +442,8 @@ class DatabaseManager:
                         message_id BIGINT,
                         batch_job_id TEXT,
                         batch_status TEXT,
+                        retry_count INTEGER DEFAULT 0,
+                        failure_reason TEXT,
                         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                     )
                 """)
@@ -458,6 +460,8 @@ class DatabaseManager:
                             ALTER TABLE clip_lore ADD COLUMN IF NOT EXISTS clip_outcome TEXT;
                             ALTER TABLE clip_lore ADD COLUMN IF NOT EXISTS batch_job_id TEXT;
                             ALTER TABLE clip_lore ADD COLUMN IF NOT EXISTS batch_status TEXT;
+                            ALTER TABLE clip_lore ADD COLUMN IF NOT EXISTS retry_count INTEGER DEFAULT 0;
+                            ALTER TABLE clip_lore ADD COLUMN IF NOT EXISTS failure_reason TEXT;
                         EXCEPTION
                             WHEN duplicate_column THEN RAISE NOTICE 'columns already exist in clip_lore.';
                         END;

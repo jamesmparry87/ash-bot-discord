@@ -810,6 +810,16 @@ async def daily_clip_scan_task():
         print(f"✅ Daily recent clip scan completed. Found {found}, Queued {queued}.")
     except Exception as e:
         print(f"❌ Error in daily_clip_scan_task: {e}")
+        try:
+            from ..config import JAM_USER_ID
+            jam = await bot.fetch_user(JAM_USER_ID)
+            if jam:
+                await jam.send(
+                    f"🚨 **Scheduled Task Error: Daily Clip Scan**\n"
+                    f"An unexpected error occurred during the evening clip scan:\n`{str(e)[:400]}`"
+                )
+        except Exception:
+            pass
 
 ## DAILY TASKS ##
 # Run at 21:15 UK time every day - Clip backlog processing
@@ -839,6 +849,16 @@ async def process_clip_backlog():
         print(f"✅ Clip backlog processing completed. Found {found}, Queued {queued}.")
     except Exception as e:
         print(f"❌ Error in process_clip_backlog: {e}")
+        try:
+            from ..config import JAM_USER_ID
+            jam = await bot.fetch_user(JAM_USER_ID)
+            if jam:
+                await jam.send(
+                    f"🚨 **Scheduled Task Error: Nightly Clip Backlog**\n"
+                    f"An unexpected error occurred during nightly clip backlog processing:\n`{str(e)[:400]}`"
+                )
+        except Exception:
+            pass
 
 # Run at 8:00 AM UK time every day
 
