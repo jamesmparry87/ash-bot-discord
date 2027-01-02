@@ -10,6 +10,7 @@ Supports:
 - Begrudging Ash (1979 Science Officer) persona with clean sentence-case UI
 """
 
+import asyncio
 import logging
 import re
 from typing import Any, Dict, Optional, Set
@@ -335,11 +336,11 @@ class AnswerLockInModal(discord.ui.Modal, title="Enter your answer"):
             answer_text=self.answer_input.value,
         )
         if ok:
-            self.cog.persist_session(session)
             await interaction.response.send_message(f"Recorded. {msg}", ephemeral=True)
             await self.cog.refresh_message(
                 interaction, session, card_message=self.card_message
             )
+            await self.cog.persist_session_async(session)
         else:
             await interaction.response.send_message(msg, ephemeral=True)
 
@@ -410,7 +411,6 @@ class ScoreAdjustModal(discord.ui.Modal, title="Adjust player score"):
             reason=self.reason_input.value.strip(),
             actor_id=interaction.user.id,
         )
-        self.cog.persist_session(session)
         label = session.get_player_label(uid)
         sign = f"+{delta}" if delta >= 0 else str(delta)
 
@@ -422,6 +422,7 @@ class ScoreAdjustModal(discord.ui.Modal, title="Adjust player score"):
         await self.cog.refresh_message(
             interaction, session, card_message=self.card_message
         )
+        await self.cog.persist_session_async(session)
 
 
 class ConfirmRevealView(discord.ui.View):
@@ -456,13 +457,13 @@ class ConfirmRevealView(discord.ui.View):
             )
             return
 
-        self.cog.persist_session(session)
-        await self.cog.refresh_message(
-            interaction, session, card_message=self.card_message, channel_id=self.channel_id
-        )
         await interaction.response.edit_message(
             content="Answer revealed on the main card.", view=None
         )
+        await self.cog.refresh_message(
+            interaction, session, card_message=self.card_message, channel_id=self.channel_id
+        )
+        await self.cog.persist_session_async(session)
 
 
 class AwardPlayerButton(discord.ui.Button):
@@ -505,11 +506,11 @@ class AwardPlayerButton(discord.ui.Button):
         session.toggle_manual_award(
             self.target_user_id, self.points, actor_id=interaction.user.id
         )
-        self.cog.persist_session(session)
         await interaction.response.edit_message(
             embed=build_question_embed(session),
             view=LiveQuizView(self.cog, session),
         )
+        await self.cog.persist_session_async(session)
 
 
 class ChoiceButton(discord.ui.Button):
@@ -552,9 +553,9 @@ class ChoiceButton(discord.ui.Button):
             answer_text=chosen,
         )
         if ok:
-            self.cog.persist_session(session)
             await interaction.response.send_message(f"Recorded. {msg}", ephemeral=True)
             await self.cog.refresh_message(interaction, session)
+            await self.cog.persist_session_async(session)
         else:
             await interaction.response.send_message(msg, ephemeral=True)
 
@@ -728,11 +729,11 @@ class LiveQuizView(discord.ui.View):
         if not ok:
             await interaction.response.send_message(msg, ephemeral=True)
             return
-        self.cog.persist_session(session)
         await interaction.response.edit_message(
             embed=build_question_embed(session),
             view=LiveQuizView(self.cog, session),
         )
+        await self.cog.persist_session_async(session)
 
     async def _on_reveal(self, interaction: discord.Interaction):
         session = self.cog.get_active_session(interaction.channel_id)
@@ -759,11 +760,11 @@ class LiveQuizView(discord.ui.View):
         if not ok:
             await interaction.response.send_message(result.get("error", "Unable to reveal."), ephemeral=True)
             return
-        self.cog.persist_session(session)
         await interaction.response.edit_message(
             embed=build_question_embed(session),
             view=LiveQuizView(self.cog, session),
         )
+        await self.cog.persist_session_async(session)
 
     async def _on_next_q(self, interaction: discord.Interaction):
         session = self.cog.get_active_session(interaction.channel_id)
@@ -780,25 +781,25 @@ class LiveQuizView(discord.ui.View):
 
         self.cog.clear_chat_warning(interaction.channel_id)
         if session.phase == "finale":
-            self.cog.persist_session(session)
             await interaction.response.edit_message(
                 embed=build_finale_embed(session),
                 view=LiveQuizView(self.cog, session),
             )
+            await self.cog.persist_session_async(session)
         elif session.phase == "finished":
-            self.cog.persist_session(session, status="completed")
             self.cog.active_sessions.pop(interaction.channel_id, None)
             self.cog.card_messages.pop(interaction.channel_id, None)
             await interaction.response.edit_message(
                 embed=build_final_embed(session),
                 view=None,
             )
+            await self.cog.persist_session_async(session, status="completed")
         else:
-            self.cog.persist_session(session)
             await interaction.response.edit_message(
                 embed=build_question_embed(session),
                 view=LiveQuizView(self.cog, session),
             )
+            await self.cog.persist_session_async(session)
 
     async def _on_finale_next(self, interaction: discord.Interaction):
         await self._handle_finale_step(interaction, reveal_all=False)
@@ -820,19 +821,19 @@ class LiveQuizView(discord.ui.View):
             return
 
         if session.phase == "finished":
-            self.cog.persist_session(session, status="completed")
             self.cog.active_sessions.pop(interaction.channel_id, None)
             self.cog.card_messages.pop(interaction.channel_id, None)
             await interaction.response.edit_message(
                 embed=build_final_embed(session),
                 view=None,
             )
+            await self.cog.persist_session_async(session, status="completed")
         else:
-            self.cog.persist_session(session)
             await interaction.response.edit_message(
                 embed=build_finale_embed(session),
                 view=LiveQuizView(self.cog, session),
             )
+            await self.cog.persist_session_async(session)
 
     async def _on_skip(self, interaction: discord.Interaction):
         await self._on_next_q(interaction)
@@ -948,6 +949,15 @@ class LiveQuizCog(commands.Cog):
             self.db.live_quiz.update_session_state(
                 session.session_id, session.to_dict(), status=status
             )
+
+    async def persist_session_async(
+        self, session: LiveQuizSession, status: Optional[str] = None
+    ) -> None:
+        """Run Postgres persistence off the event loop so Discord interactions never time out."""
+        try:
+            await asyncio.to_thread(self.persist_session, session, status)
+        except Exception as e:
+            logger.error(f"Async quiz session persistence failed: {e}")
 
     async def refresh_message(
         self,
