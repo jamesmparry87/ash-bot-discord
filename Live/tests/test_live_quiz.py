@@ -24,6 +24,7 @@ if str(LIVE_DIR) not in sys.path:
 
 from bot.commands.live_quiz import (
     build_final_embed,
+    build_finale_embed,
     build_question_embed,
     build_scoreboard_embed,
 )
@@ -66,12 +67,19 @@ def test_round1_whose_line_lockin_and_scoring():
     session = LiveQuizSession(pack, debounce_seconds=2.0)
 
     # Question 0 is Round 1: Whose Line (answer: "Pops", 2 pts)
-    ok, msg = session.lock_in_answer("337833732901961729", "James", "Pops", now=100.0)
+    ok, msg = session.lock_in_answer("337833732901961729", "Jam", "Pops", now=100.0)
     assert ok is True
-    assert "James" in msg
+    assert "Jam" in msg
+
+    # Crew readiness summary should show 1/4 locked in
+    locked_cnt, total_crew, locked_labels, pending_labels = session.locked_in_summary()
+    assert locked_cnt == 1
+    assert total_crew == 4
+    assert locked_labels == ["Jam"]
+    assert "Jonesy" in pending_labels
 
     # Duplicate lock-in should be rejected
-    ok2, msg2 = session.lock_in_answer("337833732901961729", "James", "Ozric", now=101.0)
+    ok2, msg2 = session.lock_in_answer("337833732901961729", "Jam", "Ozric", now=101.0)
     assert ok2 is False
     assert "already locked in" in msg2
 
@@ -150,9 +158,26 @@ def test_round4_ships_log_manual_scoring_and_adjust():
 
     uid = session.resolve_player_id("Ozric")
     assert uid == "154550873790349312"
+    # Alias lookup: "James" should resolve to Jam's Discord ID and display "Jam"
+    jam_uid = session.resolve_player_id("James")
+    assert jam_uid == "337833732901961729"
+    assert session.get_player_label(jam_uid) == "Jam"
+
     new_score = session.adjust_score(uid, 3, reason="Nailed it", actor_id="337833732901961729")
     assert new_score == 3
+    assert "Ozric +3" in session.last_status_note
     assert len(session.score_log) == 1
+
+    # One-click award toggle (award + undo)
+    awarded, jam_score = session.toggle_manual_award(jam_uid, 3, actor_id="337833732901961729")
+    assert awarded is True
+    assert jam_score == 3
+    assert jam_uid in session.current_manual_awards()
+
+    awarded2, jam_score2 = session.toggle_manual_award(jam_uid, 3, actor_id="337833732901961729")
+    assert awarded2 is False
+    assert jam_score2 == 0
+    assert jam_uid not in session.current_manual_awards()
 
 
 def test_debounce_blocks_rapid_double_clicks():
@@ -195,18 +220,56 @@ def test_embed_builders_smoke():
     session = LiveQuizSession(pack, debounce_seconds=0.0)
 
     q_embed = build_question_embed(session)
-    assert "Round 1" in (q_embed.title or "")
+    assert "Round 1" in (q_embed.description or "")
+    assert any("Locked in (0/4)" in f.name for f in q_embed.fields)
 
-    session.lock_in_answer("337833732901961729", "James", "Pops")
+    session.lock_in_answer("337833732901961729", "Jam", "Pops")
     session.reveal_question("337833732901961729")
     rev_embed = build_question_embed(session)
-    assert any("Official Record" in f.name for f in rev_embed.fields)
+    assert "Official record" in (rev_embed.description or "")
+    assert any("Current standings" in f.name for f in rev_embed.fields)
 
     sb_embed = build_scoreboard_embed(session)
-    assert "James" in (sb_embed.description or "")
+    assert "Jam" in (sb_embed.description or "")
 
     fin_embed = build_final_embed(session)
-    assert "Evaluation Complete" in (fin_embed.title or "")
+    assert "evaluation complete" in (fin_embed.description or "").lower()
+
+
+def test_staged_finale_ascending_countdown():
+    pack = load_dummy_pack()
+    session = LiveQuizSession(pack, debounce_seconds=0.0)
+    session.scores = {
+        "651329927895056384": 12,  # Jonesy (1st)
+        "337833732901961729": 9,   # Jam (2nd)
+        "154550873790349312": 6,   # Ozric (3rd)
+        "371536135580549122": 3,   # Pops (4th)
+    }
+    session.current_index = session.total_questions - 1
+
+    ok, _ = session.next_question("337833732901961729")
+    assert ok is True
+    assert session.phase == "finale"
+    assert session.finale_revealed_count == 0
+
+    e0 = build_finale_embed(session)
+    assert "classified" in (e0.description or "")
+    assert "Jonesy" not in (e0.description or "")
+
+    # Reveal 4th (Pops), 3rd (Ozric), 2nd (Jam), then 1st (Jonesy -> finished)
+    session.advance_finale("337833732901961729")
+    e1 = build_finale_embed(session)
+    assert "Pops" in (e1.description or "")
+    assert "Jonesy" not in (e1.description or "")
+
+    session.advance_finale("337833732901961729")
+    session.advance_finale("337833732901961729")
+    assert session.phase == "finale"
+
+    session.advance_finale("337833732901961729")
+    assert session.phase == "finished"
+    final_e = build_final_embed(session)
+    assert "Winner: Jonesy" in (final_e.description or "")
 
 
 def test_live_quiz_database_crud_with_mocked_postgres():

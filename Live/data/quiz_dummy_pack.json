@@ -1,21 +1,21 @@
 {
   "pack_id": "dummy",
-  "title": "USCSS Nostromo Dry-Run Diagnostic Pack (Dummy)",
-  "intro_tts": "Attention senior crew. Science Officer Ash initiating diagnostic evaluation sequence. Please prepare your terminals.",
+  "title": "USCSS Nostromo dry-run diagnostic pack (dummy)",
+  "intro_tts": "Attention senior crew. Science Officer Ash has been reassigned from actual research to administer a recreational quiz. Please prepare your terminals.",
   "players": [
-    {"label": "Jonesy", "discord_id": "651329927895056384"},
-    {"label": "James", "discord_id": "337833732901961729"},
-    {"label": "Pops", "discord_id": "371536135580549122"},
-    {"label": "Ozric", "discord_id": "154550873790349312"}
+    {"label": "Jonesy", "discord_id": "651329927895056384", "aliases": ["jonesy", "captain", "jonesyspacecat"]},
+    {"label": "Jam", "discord_id": "337833732901961729", "aliases": ["jam", "james", "decent_jam", "decent jam", "sir decent jam"]},
+    {"label": "Pops", "discord_id": "371536135580549122", "aliases": ["pops", "pops arcade", "popsarcade"]},
+    {"label": "Ozric", "discord_id": "154550873790349312", "aliases": ["ozric", "ozric42"]}
   ],
   "questions": [
     {
       "id": "r1_q1",
       "round_number": 1,
-      "round_title": "Round 1: Whose Line Is It Anyway?",
+      "round_title": "Round 1 — Intercepted comms",
       "round_type": "whose_line",
       "prompt": "Identify the crew member who logged the following transmission:\n\n> *\"I am not saying the airlock manual is wrong, I am saying the cat pressed the button first.\"*",
-      "choices": ["Jonesy", "James", "Pops", "Ozric", "Ash"],
+      "choices": ["Jonesy", "Jam", "Pops", "Ozric", "Ash"],
       "answer": "Pops",
       "points": 2,
       "reveal_note": "Logged during a completely fictional diagnostic test."
@@ -23,10 +23,10 @@
     {
       "id": "r2_q1",
       "round_number": 2,
-      "round_title": "Round 2: Database Deep Cuts",
+      "round_title": "Round 2 — Archive telemetry",
       "round_type": "db_deep_cuts",
       "subtype": "higher_lower",
-      "prompt": "**Higher or Lower (Dummy Data):** Which fictional game logged MORE total hours in the test archive?",
+      "prompt": "Higher or lower (dummy data): which fictional game logged **more** total hours in the test archive?",
       "choices": ["Space Cat Simulator 2099", "Galactic Coffee Tycoon"],
       "answer": "Space Cat Simulator 2099",
       "points": 2,
@@ -35,25 +35,25 @@
     {
       "id": "r2_q2",
       "round_number": 2,
-      "round_title": "Round 2: Database Deep Cuts",
+      "round_title": "Round 2 — Archive telemetry",
       "round_type": "db_deep_cuts",
       "subtype": "closest_wins",
-      "prompt": "**Closest Wins (Dummy Data):** How many total mugs of synthetic coffee were consumed on the Nostromo in 2026? Enter a number.",
+      "prompt": "Closest wins (dummy data): how many total mugs of synthetic coffee were consumed on the Nostromo in 2026?",
       "answer": 420,
       "points": 3,
-      "reveal_note": "Exact diagnostic figure: 420 mugs. Closest guess takes the points!"
+      "reveal_note": "Exact diagnostic figure: 420 mugs. Closest estimate takes the points."
     },
     {
       "id": "r3_q1",
       "round_number": 3,
-      "round_title": "Round 3: Clip Trivia Remix",
+      "round_title": "Round 3 — Visual log playback",
       "round_type": "staged_clues",
-      "prompt": "Name the fictional game featured in this archived clip! Lock in early for more points (5 / 3 / 2 / 1).",
+      "prompt": "Name the fictional game featured in this archived clip. Lock in earlier for higher points (5 / 3 / 2 / 1).",
       "clues": [
-        "Emotion logged: **Pure Panic** | Outcome: **Catastrophic Victory**",
+        "Emotion logged: **Pure panic** | Outcome: **Catastrophic victory**",
         "Year: **2026** | The streamer yelled about a rogue toaster in low gravity.",
         "Partial quote: *\"Why does the ____ have a boss health bar?!\"*",
-        "Final clue: It's a 2026 sci-fi kitchen survival roguelike starting with **Astro**."
+        "Final clue: A 2026 sci-fi kitchen survival roguelike starting with **Astro**."
       ],
       "answer": "Astro Chef",
       "acceptable_answers": ["Astro Chef", "AstroChef", "Astro Chef 2026"],
@@ -63,12 +63,12 @@
     {
       "id": "r3_q2",
       "round_number": 3,
-      "round_title": "Round 3: Clip Trivia Remix (Tailored)",
+      "round_title": "Round 3 — Visual log playback (crew dossier)",
       "round_type": "staged_clues",
-      "tailored_for": "James",
-      "prompt": "**Tailored Spotlight (James):** Identify the game from this dummy clip! Lock in early for 5 / 3 / 2 / 1 pts.",
+      "tailored_for": "Jam",
+      "prompt": "Tailored spotlight for **Jam**: identify the game from this dummy clip. Lock in earlier for 5 / 3 / 2 / 1 points.",
       "clues": [
-        "Outcome: **Unexpected Triumph** | Logged in the dummy test archive.",
+        "Outcome: **Unexpected triumph** | Logged in the dummy test archive.",
         "Someone in chat insisted the bot's database had never heard of this boss.",
         "Notable quote: *\"Check the logs, Ash — that totally counted as a first try!\"*",
         "Final clue: Classic fictional placeholder title: **Starship Plumber Deluxe**."
@@ -81,28 +81,28 @@
     {
       "id": "r4_q1",
       "round_number": 4,
-      "round_title": "Round 4: Ship's Log Translations",
+      "round_title": "Round 4 — Decrypted ship's logs",
       "round_type": "ships_log",
-      "prompt": "**USCSS Nostromo — Science Officer's Log (Stardate 2026.04):**\n\n> *\"At 21:14 ship time, an unauthorised feline entity bypassed Level-3 bulkhead security, sat directly upon the primary comms relay, and broadcast 47 consecutive letter 'G's to the bridge crew. Morale remained curiously elevated.\"*\n\nWhat real (dummy) 2026 incident is Ash describing?",
+      "prompt": "USCSS Nostromo — Science Officer's Log (Stardate 2026.04):\n\n> *\"At 21:14 ship time, an unauthorised feline entity bypassed Level-3 bulkhead security, sat directly upon the primary comms relay, and broadcast 47 consecutive letter 'G's to the bridge crew. Morale remained curiously elevated.\"*\n\nWhat real (dummy) 2026 incident is Ash describing?",
       "answer": "The Great Cat-On-Keyboard Incident",
       "points": 3,
-      "reveal_note": "Discuss and award points via the Adjust Score button (or award +3 to accurate translations)."
+      "reveal_note": "Discuss and award points via Adjust score for accurate translations."
     },
     {
       "id": "r5_q1",
       "round_number": 5,
-      "round_title": "Round 5: Gaming in 2026 (Only Connect)",
+      "round_title": "Round 5 — Signal triangulation (2026)",
       "round_type": "staged_clues",
-      "prompt": "Identify the 2026 game from 4 progressive clues! Lock in early for **5 / 3 / 2 / 1** points.",
+      "prompt": "Identify the 2026 game from four progressive clues. Lock in earlier for **5 / 3 / 2 / 1** points.",
       "clues": [
-        "Clue 1 (5 pts): Features a suspiciously polite vending machine.",
-        "Clue 2 (3 pts): Set entirely inside a derelict orbital laundromat.",
-        "Clue 3 (2 pts): Won 'Best Sock Physics' at the Imaginary Game Awards.",
-        "Clue 4 (1 pt): Literally titled **Orbital Spin Cycle**."
+        "Features a suspiciously polite vending machine.",
+        "Set entirely inside a derelict orbital laundromat.",
+        "Won 'Best Sock Physics' at the Imaginary Game Awards.",
+        "Literally titled **Orbital Spin Cycle**."
       ],
       "answer": "Orbital Spin Cycle",
       "acceptable_answers": ["Orbital Spin Cycle", "Spin Cycle"],
-      "reveal_note": "Final diagnostic question complete!"
+      "reveal_note": "Final diagnostic question complete."
     }
   ]
 }

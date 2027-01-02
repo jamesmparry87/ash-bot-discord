@@ -130,10 +130,12 @@ class LiveQuizSession:
         # Active pointer & phase
         self.current_index: int = 0
         self.clue_stage: int = 0  # 0-indexed into question['clues'] (0 => 5 pts, 1 => 3, 2 => 2, 3 => 1)
-        self.phase: str = "question"  # "question" | "revealed" | "finished"
+        self.phase: str = "question"  # "question" | "revealed" | "finale" | "finished"
+        self.finale_revealed_count: int = 0  # How many ascending ranks (4th -> 1st) have been revealed
 
-        # Participants & scores
+        # Participants, aliases & scores
         self.player_labels: Dict[str, str] = {}
+        self.player_aliases: Dict[str, List[str]] = {}
         self.scores: Dict[str, int] = {}
         for p in pack_data.get("players", []):
             uid = str(p.get("discord_id", "")).strip()
@@ -141,12 +143,18 @@ class LiveQuizSession:
             if uid:
                 self.player_labels[uid] = label
                 self.scores[uid] = 0
+                raw_aliases = [str(a).strip().lower() for a in (p.get("aliases") or []) if str(a).strip()]
+                if label.lower() not in raw_aliases:
+                    raw_aliases.append(label.lower())
+                self.player_aliases[uid] = raw_aliases
 
         # Submissions keyed by str(question_index) -> {user_id_str: {answer, stage, locked_at, awarded_points}}
         self.submissions: Dict[str, Dict[str, Dict[str, Any]]] = {}
 
-        # Audit trail of manual score overrides
+        # Audit trail of manual score overrides, per-question one-click awards & latest status note
         self.score_log: List[Dict[str, Any]] = []
+        self.manual_awards: Dict[str, List[str]] = {}
+        self.last_status_note: str = ""
 
         # Shared host control debounce guard
         self.last_action_ts: float = 0.0
@@ -196,6 +204,31 @@ class LiveQuizSession:
 
     def current_submissions(self) -> Dict[str, Dict[str, Any]]:
         return self.submissions.setdefault(str(self.current_index), {})
+
+    def locked_in_summary(self) -> Tuple[int, int, List[str], List[str]]:
+        """
+        Return (locked_count, total_registered, locked_labels, pending_labels)
+        so the card clearly shows who has locked in and who we are still waiting on.
+        """
+        subs = self.current_submissions()
+        registered_ids = list(self.player_labels.keys())
+        locked_labels: List[str] = []
+        pending_labels: List[str] = []
+
+        for uid in registered_ids:
+            label = self.player_labels[uid]
+            if uid in subs:
+                locked_labels.append(label)
+            else:
+                pending_labels.append(label)
+
+        # Include any ad-hoc participant not pre-listed in pack['players']
+        for uid in subs:
+            if uid not in self.player_labels:
+                locked_labels.append(self.get_player_label(uid))
+
+        total = max(len(registered_ids), len(locked_labels))
+        return len(locked_labels), total, locked_labels, pending_labels
 
     def check_debounce(self, now: Optional[float] = None) -> Tuple[bool, float]:
         """
@@ -402,18 +435,47 @@ class LiveQuizSession:
         if not allowed:
             return False, f"Control locked for {rem:.1f}s to prevent double-clicks."
 
-        if self.phase == "finished":
-            return False, "The quiz is already finished."
+        if self.phase in ("finale", "finished"):
+            return False, "All questions are already complete."
 
         self._record_host_action(actor_id, now)
         if self.current_index + 1 >= self.total_questions:
-            self.phase = "finished"
-            return True, "All questions complete! Final debrief ready."
+            self.phase = "finale"
+            self.finale_revealed_count = 0
+            self.last_status_note = ""
+            return True, "All questions complete. Entering staged finale countdown."
 
         self.current_index += 1
         self.clue_stage = 0
         self.phase = "question"
-        return True, f"Advanced to Question {self.current_index + 1} of {self.total_questions}."
+        self.last_status_note = ""
+        return True, f"Advanced to question {self.current_index + 1} of {self.total_questions}."
+
+    def advance_finale(self, actor_id: Any, now: Optional[float] = None, reveal_all: bool = False) -> Tuple[bool, str]:
+        """Reveal the next rank in ascending order (4th -> 3rd -> 2nd -> 1st) during the finale."""
+        allowed, rem = self.check_debounce(now)
+        if not allowed:
+            return False, f"Control locked for {rem:.1f}s to prevent double-clicks."
+
+        if self.phase != "finale":
+            return False, "Finale countdown is not active."
+
+        self._record_host_action(actor_id, now)
+        total_players = max(len(self.get_scoreboard()), 1)
+
+        if reveal_all:
+            self.finale_revealed_count = total_players
+            self.phase = "finished"
+            return True, "Final standings revealed."
+
+        self.finale_revealed_count += 1
+        if self.finale_revealed_count >= total_players:
+            self.finale_revealed_count = total_players
+            self.phase = "finished"
+            return True, "First place revealed. Evaluation complete."
+
+        remaining = total_players - self.finale_revealed_count
+        return True, f"Revealed rank {remaining + 1}. {remaining} remaining."
 
     def skip_question(self, actor_id: Any, now: Optional[float] = None) -> Tuple[bool, str]:
         """Skip the current question without awarding points."""
@@ -429,6 +491,12 @@ class LiveQuizSession:
         """Manually adjust a player's score (+1, -1, etc.) and log the change."""
         uid = str(user_id)
         self.scores[uid] = self.scores.get(uid, 0) + int(delta)
+        label = self.get_player_label(uid)
+        sign = f"+{int(delta)}" if int(delta) >= 0 else str(int(delta))
+        note = f"Score override: {label} {sign} (now {self.scores[uid]} pts)"
+        if reason:
+            note += f" — {reason}"
+        self.last_status_note = note
         self.score_log.append({
             "user_id": uid,
             "delta": int(delta),
@@ -439,22 +507,60 @@ class LiveQuizSession:
         })
         return self.scores[uid]
 
+    def current_manual_awards(self) -> List[str]:
+        """Return list of user_ids awarded via one-click buttons on the current question."""
+        return self.manual_awards.setdefault(str(self.current_index), [])
+
+    def toggle_manual_award(
+        self,
+        user_id: Any,
+        points: int,
+        actor_id: Optional[Any] = None,
+    ) -> Tuple[bool, int]:
+        """
+        Toggle a one-click full-points award for a player on the current question.
+        Returns (is_now_awarded, new_total_score).
+        """
+        uid = str(user_id)
+        awarded_list = self.current_manual_awards()
+        subs = self.current_submissions()
+        pts = int(points)
+
+        if uid in awarded_list:
+            awarded_list.remove(uid)
+            new_total = self.adjust_score(
+                uid, -pts, reason="Award removed", actor_id=actor_id
+            )
+            if uid in subs:
+                subs[uid]["awarded_points"] = max(0, int(subs[uid].get("awarded_points", 0)) - pts)
+            return False, new_total
+
+        awarded_list.append(uid)
+        new_total = self.adjust_score(
+            uid, pts, reason="Decrypted ship's log award", actor_id=actor_id
+        )
+        if uid in subs:
+            subs[uid]["awarded_points"] = int(subs[uid].get("awarded_points", 0)) + pts
+        return True, new_total
+
     def resolve_player_id(self, query: str) -> Optional[str]:
-        """Resolve a player name, mention (<@123>), or raw Discord ID to a tracked user_id."""
+        """Resolve a player name, alias (e.g. 'James' -> 'Jam'), mention (<@123>), or raw ID."""
         cleaned = (query or "").strip()
         mention_match = re.match(r"^<@!?(\d+)>$", cleaned)
         if mention_match:
-            uid = mention_match.group(1)
-            if uid in self.player_labels or uid in self.scores:
-                return uid
-            return uid
+            return mention_match.group(1)
 
         if cleaned.isdigit():
             return cleaned
 
         q_lower = cleaned.lower()
+        # 1. Exact label or alias match first
         for uid, label in self.player_labels.items():
-            if label.lower() == q_lower or q_lower in label.lower():
+            if label.lower() == q_lower or q_lower in self.player_aliases.get(uid, []):
+                return uid
+        # 2. Partial substring match on label or aliases
+        for uid, label in self.player_labels.items():
+            if q_lower in label.lower() or any(q_lower in a for a in self.player_aliases.get(uid, [])):
                 return uid
         return None
 
@@ -481,10 +587,13 @@ class LiveQuizSession:
             "current_index": self.current_index,
             "clue_stage": self.clue_stage,
             "phase": self.phase,
+            "finale_revealed_count": self.finale_revealed_count,
             "player_labels": dict(self.player_labels),
             "scores": dict(self.scores),
             "submissions": self.submissions,
             "score_log": self.score_log,
+            "manual_awards": self.manual_awards,
+            "last_status_note": self.last_status_note,
         }
 
     @classmethod
@@ -503,8 +612,11 @@ class LiveQuizSession:
         session.current_index = int(state_data.get("current_index", 0))
         session.clue_stage = int(state_data.get("clue_stage", 0))
         session.phase = str(state_data.get("phase", "question"))
+        session.finale_revealed_count = int(state_data.get("finale_revealed_count", 0))
         session.player_labels.update(state_data.get("player_labels") or {})
         session.scores.update({str(k): int(v) for k, v in (state_data.get("scores") or {}).items()})
         session.submissions = dict(state_data.get("submissions") or {})
         session.score_log = list(state_data.get("score_log") or [])
+        session.manual_awards = dict(state_data.get("manual_awards") or {})
+        session.last_status_note = str(state_data.get("last_status_note") or "")
         return session
