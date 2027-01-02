@@ -194,8 +194,8 @@ def build_scoreboard_embed(session: LiveQuizSession) -> discord.Embed:
     embed = discord.Embed(
         description=(
             f"## Evaluation standings\n"
-            f"*Current performance metrics for {session.pack_title}, for what little they are worth.*\n\n"
-            + ("\n".join(lines) if lines else "*No scores recorded yet.*")
+            f"*Current performance metrics for {session.pack_title}, for what little they are worth.*\n\n" +
+            ("\n".join(lines) if lines else "*No scores recorded yet.*")
         ),
         color=discord.Color.blue(),
     )
@@ -243,8 +243,8 @@ def build_finale_embed(session: LiveQuizSession) -> discord.Embed:
         description=(
             f"## Final crew debrief — standings reveal\n"
             f"*{session.pack_title}*\n\n"
-            f"{ash_note}\n\n"
-            + "\n".join(lines)
+            f"{ash_note}\n\n" +
+            "\n".join(lines)
         ),
         color=discord.Color.gold(),
     )
@@ -284,9 +284,9 @@ def build_final_embed(session: LiveQuizSession) -> discord.Embed:
         description=(
             f"## Final crew debrief — evaluation complete\n"
             f"*{session.pack_title}*\n\n"
-            f"{winner_banner}\n\n"
-            + "\n".join(lines)
-            + "\n\n*I trust this diversion was satisfactory. I shall now return to actual science.*"
+            f"{winner_banner}\n\n" +
+            "\n".join(lines) +
+            "\n\n*I trust this diversion was satisfactory. I shall now return to actual science.*"
         ),
         color=discord.Color.purple(),
     )
@@ -959,9 +959,9 @@ class LiveQuizCog(commands.Cog):
         """Refresh the main question card message in-place without posting extra clutter."""
         cid = channel_id or (interaction.channel_id if interaction else None)
         target_msg = (
-            card_message
-            or (interaction.message if interaction else None)
-            or (self.card_messages.get(cid) if cid else None)
+            card_message or
+            (interaction.message if interaction else None) or
+            (self.card_messages.get(cid) if cid else None)
         )
         try:
             if target_msg:
@@ -1012,11 +1012,11 @@ class LiveQuizCog(commands.Cog):
         if is_dm:
             should_warn = True
         elif (
-            session.is_registered_participant(uid)
-            and rtype == "db_deep_cuts"
-            and subtype == "closest_wins"
-            and BARE_NUMBER_RE.match(content)
-            and message.channel.id not in self._warned_chat_channels
+            session.is_registered_participant(uid) and
+            rtype == "db_deep_cuts" and
+            subtype == "closest_wins" and
+            BARE_NUMBER_RE.match(content) and
+            message.channel.id not in self._warned_chat_channels
         ):
             should_warn = True
             self._warned_chat_channels.add(message.channel.id)
@@ -1060,10 +1060,7 @@ class LiveQuizCog(commands.Cog):
                 "`!quiz resume` — Re-post the active question card and controls\n"
                 "`!quiz scores` — Display current standings\n"
                 "`!quiz adjust <player> <delta>` — Manually adjust a score (e.g. `!quiz adjust Jam +1`)\n"
-                "`!quiz end` — Conclude the quiz and archive final standings"
-            ),
-            color=discord.Color.teal(),
-        )
+                "`!quiz end` — Conclude the quiz and archive final standings"), color=discord.Color.teal(), )
         await ctx.send(embed=embed)
 
     @quiz_group.command(name="list")
@@ -1222,8 +1219,8 @@ class LiveQuizCog(commands.Cog):
         label = session.get_player_label(uid)
         sign = f"+{delta}" if delta >= 0 else str(delta)
         await ctx.send(
-            f"Score override logged: **{label}** `{sign}` → **{new_total} pts**."
-            + (f" *({reason})*" if reason else ""),
+            f"Score override logged: **{label}** `{sign}` → **{new_total} pts**." +
+            (f" *({reason})*" if reason else ""),
             delete_after=10,
         )
 

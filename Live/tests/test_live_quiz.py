@@ -10,6 +10,19 @@ Unit tests for the Mod & Creator Live Quiz Mode (Phase 3):
 - Discord Embed builders smoke test
 """
 
+from bot.handlers.live_quiz_engine import (
+    CLUE_POINTS,
+    LiveQuizSession,
+    load_dummy_pack,
+    validate_pack,
+)
+from bot.database.live_quiz import LiveQuizDatabase
+from bot.commands.live_quiz import (
+    build_final_embed,
+    build_finale_embed,
+    build_question_embed,
+    build_scoreboard_embed,
+)
 import json
 import sys
 from pathlib import Path
@@ -21,20 +34,6 @@ import pytest
 LIVE_DIR = Path(__file__).resolve().parents[1]
 if str(LIVE_DIR) not in sys.path:
     sys.path.insert(0, str(LIVE_DIR))
-
-from bot.commands.live_quiz import (
-    build_final_embed,
-    build_finale_embed,
-    build_question_embed,
-    build_scoreboard_embed,
-)
-from bot.database.live_quiz import LiveQuizDatabase
-from bot.handlers.live_quiz_engine import (
-    CLUE_POINTS,
-    LiveQuizSession,
-    load_dummy_pack,
-    validate_pack,
-)
 
 
 def test_dummy_pack_loads_and_validates():
