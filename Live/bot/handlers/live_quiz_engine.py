@@ -365,8 +365,8 @@ class LiveQuizSession:
 
             for uid, sub in q_subs.items():
                 is_exact_choice = (
-                    rtype == "whose_line"
-                    or (rtype == "db_deep_cuts" and subtype == "higher_lower")
+                    rtype == "whose_line" or
+                    (rtype == "db_deep_cuts" and subtype == "higher_lower")
                 )
                 if is_exact_choice:
                     correct = str(sub["answer"]).strip().lower() == str(q["answer"]).strip().lower()

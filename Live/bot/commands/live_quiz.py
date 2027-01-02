@@ -75,8 +75,8 @@ def build_question_embed(session: LiveQuizSession) -> discord.Embed:
     if session.phase == "question":
         if subs:
             locked_names = [
-                f"✅ {session.get_player_label(uid)}"
-                + (f" *(Clue {sub['stage'] + 1})*" if rtype == "staged_clues" else "")
+                f"✅ {session.get_player_label(uid)}" +
+                (f" *(Clue {sub['stage'] + 1})*" if rtype == "staged_clues" else "")
                 for uid, sub in subs.items()
             ]
             lock_text = "\n".join(locked_names)
@@ -280,8 +280,8 @@ class ScoreAdjustModal(discord.ui.Modal, title="Adjust Player Score"):
         label = session.get_player_label(uid)
         sign = f"+{delta}" if delta >= 0 else str(delta)
         await interaction.response.send_message(
-            f"⚖️ **Score Override:** {label} `{sign}` → **{new_total} pts**"
-            + (f" *({self.reason_input.value.strip()})*" if self.reason_input.value.strip() else ""),
+            f"⚖️ **Score Override:** {label} `{sign}` → **{new_total} pts**" +
+            (f" *({self.reason_input.value.strip()})*" if self.reason_input.value.strip() else ""),
             ephemeral=False,
         )
 
@@ -660,8 +660,7 @@ class LiveQuizCog(commands.Cog):
             title="🧬 Ash Live Quiz Mode (`!quiz`)",
             description=(
                 "Run an interactive multi-round quiz with persistent buttons & private answer lock-ins.\n"
-                "*Works in 1-on-1 DMs (solo testing) or a private voice channel's built-in text chat (live 4-player play).*"
-            ),
+                "*Works in 1-on-1 DMs (solo testing) or a private voice channel's built-in text chat (live 4-player play).*"),
             color=discord.Color.teal(),
         )
         embed.add_field(
@@ -833,8 +832,8 @@ class LiveQuizCog(commands.Cog):
         label = session.get_player_label(uid)
         sign = f"+{delta}" if delta >= 0 else str(delta)
         await ctx.send(
-            f"⚖️ **Score Override:** {label} `{sign}` → **{new_total} pts**"
-            + (f" *({reason})*" if reason else "")
+            f"⚖️ **Score Override:** {label} `{sign}` → **{new_total} pts**" +
+            (f" *({reason})*" if reason else "")
         )
 
     @quiz_group.command(name="end")
