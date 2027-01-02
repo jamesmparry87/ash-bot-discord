@@ -1121,9 +1121,9 @@ async def on_message(message):
             # from James inside a voice channel's built-in text chat for live quiz dry-runs
             elif message.channel.id != MOD_ALERT_CHANNEL_ID:
                 is_james_vc_quiz = (
-                    message.author.id == JAM_USER_ID
-                    and isinstance(message.channel, discord.VoiceChannel)
-                    and message.content.strip().lower().startswith("!quiz")
+                    message.author.id == JAM_USER_ID and
+                    isinstance(message.channel, discord.VoiceChannel) and
+                    message.content.strip().lower().startswith("!quiz")
                 )
                 if not is_james_vc_quiz:
                     print(f"⚠️ STAGING: Ignoring message in channel {message.channel.id} (not Discord Mods channel)")
