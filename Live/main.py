@@ -367,6 +367,10 @@ async def initialize_modular_components():
                        {"name": "clips",
                         "module": "bot.commands.clips",
                         "class": "ClipTriviaCog",
+                        "critical": False},
+                       {"name": "live_quiz",
+                        "module": "bot.commands.live_quiz",
+                        "class": "LiveQuizCog",
                         "critical": False}]
 
     command_modules_loaded = 0
@@ -1113,10 +1117,17 @@ async def on_message(message):
                 if message.author.id != JAM_USER_ID:
                     print(f"⚠️ STAGING: Ignoring DM from user {message.author.id} (not James)")
                     return
-            # Allow only Discord Mods channel (869530924302344233)
+            # Allow only Discord Mods channel (869530924302344233), OR !quiz commands
+            # from James inside a voice channel's built-in text chat for live quiz dry-runs
             elif message.channel.id != MOD_ALERT_CHANNEL_ID:
-                print(f"⚠️ STAGING: Ignoring message in channel {message.channel.id} (not Discord Mods channel)")
-                return
+                is_james_vc_quiz = (
+                    message.author.id == JAM_USER_ID
+                    and isinstance(message.channel, discord.VoiceChannel)
+                    and message.content.strip().lower().startswith("!quiz")
+                )
+                if not is_james_vc_quiz:
+                    print(f"⚠️ STAGING: Ignoring message in channel {message.channel.id} (not Discord Mods channel)")
+                    return
 
             print(f"✅ STAGING: Allowing message in {'DM with James' if is_dm else f'channel {message.channel.id}'}")
     except Exception as staging_error:

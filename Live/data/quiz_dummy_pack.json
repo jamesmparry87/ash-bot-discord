@@ -1,0 +1,108 @@
+{
+  "pack_id": "dummy",
+  "title": "USCSS Nostromo Dry-Run Diagnostic Pack (Dummy)",
+  "intro_tts": "Attention senior crew. Science Officer Ash initiating diagnostic evaluation sequence. Please prepare your terminals.",
+  "players": [
+    {"label": "Jonesy", "discord_id": "651329927895056384"},
+    {"label": "James", "discord_id": "337833732901961729"},
+    {"label": "Pops", "discord_id": "371536135580549122"},
+    {"label": "Ozric", "discord_id": "154550873790349312"}
+  ],
+  "questions": [
+    {
+      "id": "r1_q1",
+      "round_number": 1,
+      "round_title": "Round 1: Whose Line Is It Anyway?",
+      "round_type": "whose_line",
+      "prompt": "Identify the crew member who logged the following transmission:\n\n> *\"I am not saying the airlock manual is wrong, I am saying the cat pressed the button first.\"*",
+      "choices": ["Jonesy", "James", "Pops", "Ozric", "Ash"],
+      "answer": "Pops",
+      "points": 2,
+      "reveal_note": "Logged during a completely fictional diagnostic test."
+    },
+    {
+      "id": "r2_q1",
+      "round_number": 2,
+      "round_title": "Round 2: Database Deep Cuts",
+      "round_type": "db_deep_cuts",
+      "subtype": "higher_lower",
+      "prompt": "**Higher or Lower (Dummy Data):** Which fictional game logged MORE total hours in the test archive?",
+      "choices": ["Space Cat Simulator 2099", "Galactic Coffee Tycoon"],
+      "answer": "Space Cat Simulator 2099",
+      "points": 2,
+      "reveal_note": "Space Cat Simulator 2099: 42.5 hrs vs. Galactic Coffee Tycoon: 18.0 hrs."
+    },
+    {
+      "id": "r2_q2",
+      "round_number": 2,
+      "round_title": "Round 2: Database Deep Cuts",
+      "round_type": "db_deep_cuts",
+      "subtype": "closest_wins",
+      "prompt": "**Closest Wins (Dummy Data):** How many total mugs of synthetic coffee were consumed on the Nostromo in 2026? Enter a number.",
+      "answer": 420,
+      "points": 3,
+      "reveal_note": "Exact diagnostic figure: 420 mugs. Closest guess takes the points!"
+    },
+    {
+      "id": "r3_q1",
+      "round_number": 3,
+      "round_title": "Round 3: Clip Trivia Remix",
+      "round_type": "staged_clues",
+      "prompt": "Name the fictional game featured in this archived clip! Lock in early for more points (5 / 3 / 2 / 1).",
+      "clues": [
+        "Emotion logged: **Pure Panic** | Outcome: **Catastrophic Victory**",
+        "Year: **2026** | The streamer yelled about a rogue toaster in low gravity.",
+        "Partial quote: *\"Why does the ____ have a boss health bar?!\"*",
+        "Final clue: It's a 2026 sci-fi kitchen survival roguelike starting with **Astro**."
+      ],
+      "answer": "Astro Chef",
+      "acceptable_answers": ["Astro Chef", "AstroChef", "Astro Chef 2026"],
+      "reveal_url": "https://www.twitch.tv/jonesyspacecat",
+      "reveal_note": "Dummy clip link shown on reveal so everyone can watch along."
+    },
+    {
+      "id": "r3_q2",
+      "round_number": 3,
+      "round_title": "Round 3: Clip Trivia Remix (Tailored)",
+      "round_type": "staged_clues",
+      "tailored_for": "James",
+      "prompt": "**Tailored Spotlight (James):** Identify the game from this dummy clip! Lock in early for 5 / 3 / 2 / 1 pts.",
+      "clues": [
+        "Outcome: **Unexpected Triumph** | Logged in the dummy test archive.",
+        "Someone in chat insisted the bot's database had never heard of this boss.",
+        "Notable quote: *\"Check the logs, Ash — that totally counted as a first try!\"*",
+        "Final clue: Classic fictional placeholder title: **Starship Plumber Deluxe**."
+      ],
+      "answer": "Starship Plumber Deluxe",
+      "acceptable_answers": ["Starship Plumber Deluxe", "Starship Plumber"],
+      "reveal_url": "https://www.twitch.tv/jonesyspacecat",
+      "reveal_note": "Tailored spotlight test question."
+    },
+    {
+      "id": "r4_q1",
+      "round_number": 4,
+      "round_title": "Round 4: Ship's Log Translations",
+      "round_type": "ships_log",
+      "prompt": "**USCSS Nostromo — Science Officer's Log (Stardate 2026.04):**\n\n> *\"At 21:14 ship time, an unauthorised feline entity bypassed Level-3 bulkhead security, sat directly upon the primary comms relay, and broadcast 47 consecutive letter 'G's to the bridge crew. Morale remained curiously elevated.\"*\n\nWhat real (dummy) 2026 incident is Ash describing?",
+      "answer": "The Great Cat-On-Keyboard Incident",
+      "points": 3,
+      "reveal_note": "Discuss and award points via the Adjust Score button (or award +3 to accurate translations)."
+    },
+    {
+      "id": "r5_q1",
+      "round_number": 5,
+      "round_title": "Round 5: Gaming in 2026 (Only Connect)",
+      "round_type": "staged_clues",
+      "prompt": "Identify the 2026 game from 4 progressive clues! Lock in early for **5 / 3 / 2 / 1** points.",
+      "clues": [
+        "Clue 1 (5 pts): Features a suspiciously polite vending machine.",
+        "Clue 2 (3 pts): Set entirely inside a derelict orbital laundromat.",
+        "Clue 3 (2 pts): Won 'Best Sock Physics' at the Imaginary Game Awards.",
+        "Clue 4 (1 pt): Literally titled **Orbital Spin Cycle**."
+      ],
+      "answer": "Orbital Spin Cycle",
+      "acceptable_answers": ["Orbital Spin Cycle", "Spin Cycle"],
+      "reveal_note": "Final diagnostic question complete!"
+    }
+  ]
+}

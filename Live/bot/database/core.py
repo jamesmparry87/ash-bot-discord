@@ -124,6 +124,7 @@ class DatabaseManager:
         self._stats = None
         self._trivia = None
         self._games = None
+        self._live_quiz = None
 
     @property
     def config(self):
@@ -172,6 +173,14 @@ class DatabaseManager:
             from .games import GamesDatabase
             self._games = GamesDatabase(self)
         return self._games
+
+    @property
+    def live_quiz(self):
+        """Lazy-load live quiz database module."""
+        if self._live_quiz is None:
+            from .live_quiz import LiveQuizDatabase
+            self._live_quiz = LiveQuizDatabase(self)
+        return self._live_quiz
 
     def _validate_column_name(self, column: str, allowed_columns: List[str]) -> str:
         """
@@ -656,6 +665,36 @@ class DatabaseManager:
                 cur.execute("""
                     CREATE INDEX IF NOT EXISTS idx_ai_alert_log_type_severity
                     ON ai_alert_log(alert_type, severity)
+                """)
+
+                # Create live quiz tables (Mod & Creator Quiz Mode)
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS quiz_packs (
+                        pack_id TEXT PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        pack_data JSONB NOT NULL,
+                        created_by BIGINT,
+                        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                    )
+                """)
+
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS quiz_live_sessions (
+                        session_id TEXT PRIMARY KEY,
+                        pack_id TEXT NOT NULL,
+                        guild_id BIGINT,
+                        channel_id BIGINT NOT NULL,
+                        status VARCHAR(20) DEFAULT 'active',
+                        state_data JSONB NOT NULL DEFAULT '{}'::jsonb,
+                        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                    )
+                """)
+
+                cur.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_quiz_live_sessions_channel_status
+                    ON quiz_live_sessions(channel_id, status)
                 """)
 
                 conn.commit()

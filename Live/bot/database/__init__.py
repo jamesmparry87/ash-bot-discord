@@ -25,6 +25,7 @@ from .config import ConfigDatabase
 # Import core database manager
 from .core import DatabaseManager
 from .games import GamesDatabase
+from .live_quiz import LiveQuizDatabase
 from .sessions import SessionDatabase
 from .stats import StatsDatabase
 from .trivia import TriviaDatabase
@@ -59,6 +60,7 @@ __all__ = [
     'StatsDatabase',
     'TriviaDatabase',
     'GamesDatabase',
+    'LiveQuizDatabase',
     'get_database',
     'db'
 ]
